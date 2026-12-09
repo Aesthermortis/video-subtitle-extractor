@@ -16,6 +16,7 @@ class SubtitleExtractorRemoteCall:
     def __init__(self):
         self.queue = multiprocessing.Queue()
         self.callbacks = {}
+        self.output_path = None
 
     def dispatch_pending(self):
         """Dispatch a bounded batch on the caller's thread. Return True once drained."""
@@ -25,6 +26,7 @@ class SubtitleExtractorRemoteCall:
             except Empty:
                 return True
             if cmd == Command.FINISH:
+                self.output_path = args[0]
                 return True
             callback = self.callbacks.get(cmd)
             if callback:
@@ -55,8 +57,8 @@ class SubtitleExtractorRemoteCall:
         queue.put((Command.LOG, (*args,)))
 
     @staticmethod
-    def remote_call_finish(queue, *args):
-        queue.put((Command.FINISH, (None,)))
+    def remote_call_finish(queue, output_path):
+        queue.put((Command.FINISH, (output_path,)))
         
     @staticmethod
     def remote_call_catch_error(queue, e):

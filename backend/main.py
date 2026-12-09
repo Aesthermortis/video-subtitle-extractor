@@ -10,6 +10,7 @@ import random
 import re
 import shutil
 import sys
+import tempfile
 import traceback
 import unicodedata
 from collections import Counter, namedtuple
@@ -40,6 +41,7 @@ from backend.tools.paddle_model_config import PaddleModelConfig
 from backend.tools.process_manager import ProcessManager
 from backend.tools.subtitle_detect import SubtitleDetect
 from backend.tools.constant import VideoSubFinderDecoder
+from backend.tools.video_capture import read_video_metadata, seek_video_frame
 
 
 class SubtitleExtractor:
@@ -58,30 +60,9 @@ class SubtitleExtractor:
         self.model_config = PaddleModelConfig(self.hardware_accelerator)
         # 视频路径
         self.video_path = vd_path
-        self.video_cap = cv2.VideoCapture(vd_path)
-        # 通过视频路径获取视频名称
-        self.vd_name = Path(self.video_path).stem
-        # 临时存储文件夹
-        self.temp_output_dir = os.path.join(
-            os.path.dirname(BASE_DIR), "output", str(self.vd_name)
-        )
-        # 视频帧总数
-        self.frame_count = self.video_cap.get(cv2.CAP_PROP_FRAME_COUNT)
-        # 视频帧率
-        self.fps = self.video_cap.get(cv2.CAP_PROP_FPS)
-        # 视频尺寸
-        self.frame_height = int(self.video_cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        self.frame_width = int(self.video_cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        # 提取的视频帧储存目录
-        self.frame_output_dir = os.path.join(self.temp_output_dir, "frames")
-        # 提取的字幕文件存储目录
-        self.subtitle_output_dir = os.path.join(self.temp_output_dir, "subtitle")
+        self.video_cap = cv2.VideoCapture()
         # 定义是否使用vsf提取字幕帧
         self.use_vsf = False
-        # 定义vsf的字幕输出路径
-        self.vsf_subtitle = os.path.join(self.subtitle_output_dir, "raw_vsf.srt")
-        # 提取的原始字幕文本存储路径
-        self.raw_subtitle_path = os.path.join(self.subtitle_output_dir, "raw.txt")
         # 定义输出字幕文件路径
         self.subtitle_output_path = os.path.splitext(self.video_path)[0] + ".srt"
         # 自定义ocr对象
@@ -110,7 +91,38 @@ class SubtitleExtractor:
         运行整个提取视频的步骤
         """
         with self.lock:
+            self.use_vsf = False
+            self.isFinished = False
+            self.video_cap = cv2.VideoCapture(self.video_path)
+            try:
+                (
+                    self.frame_count,
+                    self.fps,
+                    self.frame_width,
+                    self.frame_height,
+                ) = read_video_metadata(self.video_cap, self.video_path)
+                self._run_in_workspace()
+            finally:
+                self.video_cap.release()
+
+    def _run_in_workspace(self):
+        output_dir = Path(BASE_DIR).parent / "output"
+        output_dir.mkdir(exist_ok=True)
+        workspace = Path(tempfile.mkdtemp(prefix="vse-", dir=output_dir))
+        loss_dir = workspace / "loss"
+        try:
+            self.temp_output_dir = str(workspace)
+            self.frame_output_dir = str(workspace / "frames")
+            subtitle_dir = workspace / "subtitle"
+            subtitle_dir.mkdir()
+            self.vsf_subtitle = str(subtitle_dir / "raw_vsf.srt")
+            self.raw_subtitle_path = str(subtitle_dir / "raw.txt")
             self._run()
+        finally:
+            if config.debugNoDeleteCache.value or loss_dir.is_dir():
+                self.append_output(f"Extraction cache: {workspace}")
+            else:
+                shutil.rmtree(workspace, ignore_errors=True)
 
     def _run(self):
         # 记录开始运行的时间
@@ -140,13 +152,6 @@ class SubtitleExtractor:
         self.append_output("-----------------------------")
         # 打印视频帧提取开始提示
         self.append_output(tr["Main"]["StartProcessFrame"])
-        # 删除缓存
-        self.__delete_frame_cache()
-        # 若目录不存在，则创建文件夹
-        if not os.path.exists(self.frame_output_dir):
-            os.makedirs(self.frame_output_dir)
-        if not os.path.exists(self.subtitle_output_dir):
-            os.makedirs(self.subtitle_output_dir)
         self.capture_frame_with_subtitle_area()
         # 创建一个字幕OCR识别进程
         subtitle_ocr_process = self.start_subtitle_ocr_async()
@@ -203,76 +208,45 @@ class SubtitleExtractor:
 
         # 打印开始字幕生成提示
         self.append_output(tr["Main"]["StartGenerateSub"])
-        # 判断是否使用了vsf提取字幕
-        if self.use_vsf:
-            # 如果使用了vsf提取字幕，则使用vsf的字幕生成方法
-            self.generate_subtitle_file_vsf()
-        else:
-            # 如果未使用vsf提取字幕，则使用常规字幕生成方法
-            self.generate_subtitle_file()
-
-        self.update_progress(post=90)
-
-        if config.wordSegmentation.value:
-            reformat.execute(self.subtitle_output_path, config.language.value)
+        self._publish_subtitle_files()
         self.append_output(
             tr["Main"]["FinishGenerateSub"], f"{round(time.time() - start_time, 2)}s"
         )
         self.append_output("-----------------------------")
-        self.update_progress(ocr=100, frame_extract=100, post=100)
         self.isFinished = True
-        # 删除缓存文件
-        self.empty_cache()
-        if config.generateTxt.value:
-            self.srt2txt(self.subtitle_output_path)
+        self.update_progress(ocr=100, frame_extract=100, post=100)
 
     def capture_frame_with_subtitle_area(self):
         """
         截取视频的一帧，并在上面绘制字幕区域，保存到temp_output_dir/sub_area.jpg
         """
-        # 确保输出目录存在
-        if not os.path.exists(self.temp_output_dir):
-            os.makedirs(self.temp_output_dir)
-
-        # 确保视频已打开
-        if not self.video_cap.isOpened():
-            self.video_cap = cv2.VideoCapture(self.video_path)
-
-        # 将视频指针设置到第一帧
-        # self.video_cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-
         # 读取第一帧
         ret, frame = self.video_cap.read()
+        if not ret:
+            raise RuntimeError(f"Could not read the first video frame: {self.video_path}")
 
-        if ret:
-            # 如果有字幕区域，绘制矩形
-            sub_area = self.sub_area
-            if sub_area is not None:
-                # 绘制绿色矩形框
-                cv2.rectangle(
-                    frame,
-                    (sub_area.xmin, sub_area.ymin),
-                    (sub_area.xmax, sub_area.ymax),
-                    (0, 255, 0),
-                    2,
-                )
-                # 添加文字标注
-                cv2.putText(
-                    frame,
-                    "Subtitle Area",
-                    (sub_area.xmin, sub_area.ymin - 10),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.9,
-                    (0, 255, 0),
-                    2,
-                )
+        sub_area = self.sub_area
+        if sub_area is not None:
+            cv2.rectangle(
+                frame,
+                (sub_area.xmin, sub_area.ymin),
+                (sub_area.xmax, sub_area.ymax),
+                (0, 255, 0),
+                2,
+            )
+            cv2.putText(
+                frame,
+                "Subtitle Area",
+                (sub_area.xmin, sub_area.ymin - 10),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.9,
+                (0, 255, 0),
+                2,
+            )
 
-            # 保存图像
-            output_path = os.path.join(self.temp_output_dir, "sub_area.jpg")
-            cv2.imwrite(output_path, frame)
-
-            # 重置视频指针到第一帧
-            self.video_cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+        output_path = os.path.join(self.temp_output_dir, "sub_area.jpg")
+        cv2.imwrite(output_path, frame)
+        seek_video_frame(self.video_cap, 1)
 
     def extract_frame_by_fps(self):
         """
@@ -286,10 +260,12 @@ class SubtitleExtractor:
         total_frames = int(self.frame_count)
         while current_frame_no < total_frames:
             # 直接跳到目标帧
-            self.video_cap.set(cv2.CAP_PROP_POS_FRAMES, current_frame_no)
-            ret, frame = self.video_cap.read()
+            seek_video_frame(self.video_cap, current_frame_no + 1)
+            ret, _ = self.video_cap.read()
             if not ret:
-                break
+                raise RuntimeError(
+                    f"Could not read sampled video frame {current_frame_no + 1}."
+                )
             current_frame_no += 1
             # subtitle_ocr_task_queue: (total_frame_count总帧数, current_frame_no当前帧, dt_box检测框, rec_res识别结果, 当前帧时间，subtitle_area字幕区域)
             task = (
@@ -307,8 +283,6 @@ class SubtitleExtractor:
             )
             # 跳到下一个采样帧
             current_frame_no = current_frame_no + frame_interval - 1
-
-        self.video_cap.release()
 
     def extract_frame_by_det(self):
         """
@@ -444,6 +418,11 @@ class SubtitleExtractor:
                     frame_extract=(current_frame_no / self.frame_count) * 100
                 )
 
+        tbar.close()
+        if current_frame_no < self.frame_count:
+            raise RuntimeError(
+                f"Video decoding stopped at frame {current_frame_no} of {self.frame_count}."
+            )
         if is_finding_end_frame_no and current_frame_no > start_frame_no:
             ocr_args_list.append((self.frame_count, current_frame_no))
         while len(ocr_args_list) > 0:
@@ -463,8 +442,6 @@ class SubtitleExtractor:
             )
             # 添加任务
             self.subtitle_ocr_task_queue.put(task)
-        self.video_cap.release()
-
     def extract_frame_by_vsf(self):
         """
         通过调用videoSubFinder获取字幕帧
@@ -473,7 +450,7 @@ class SubtitleExtractor:
         is_windows = platform.system() == "Windows"
         decoder = config.videoSubFinderDecoder.value
         decoder_note = ""
-        if self.video_cap:
+        if self.video_cap.isOpened():
             if is_windows and decoder == VideoSubFinderDecoder.OPENCV:
                 fourcc = self.video_cap.get(cv2.CAP_PROP_FOURCC)
                 if fourcc in (
@@ -483,7 +460,6 @@ class SubtitleExtractor:
                     decoder = VideoSubFinderDecoder.FFMPEG
                     decoder_note = " (AV1 compatibility on Windows)"
             self.video_cap.release()
-            self.video_cap = None
         seen_timestamps = set()
         time_pattern = re.compile(r"^(\d+)_(\d+)_(\d+)_(\d+)(?:__|$)")
 
@@ -562,7 +538,6 @@ class SubtitleExtractor:
         self.append_output(f"VideoSubFinder decoder: {decoder.value}{decoder_note}")
         cmd = [
             path_vsf,
-            "-c",
             "-r",
             "-i",
             video_path,
@@ -587,6 +562,8 @@ class SubtitleExtractor:
         if is_windows:
             cmd.extend(["-nocrthr", str(cpu_count)])
             process_options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+            error_log = Path(path_vsf).with_name("error.log")
+            error_log_mtime = self._vsf_error_log_mtime(error_log)
         else:
             cmd.append("-dsi")
             process_options = {"start_new_session": True, "stderr": subprocess.PIPE}
@@ -618,14 +595,28 @@ class SubtitleExtractor:
                             self.append_output(line)
                 code = process.wait()
             # The bundled Windows CLI also returns 0xffffffff on successful searches.
-            if (is_windows and code not in (0, 0xFFFFFFFF)) or not os.path.isfile(
-                self.vsf_subtitle
-            ):
+            success_codes = (0, 0xFFFFFFFF) if is_windows else (0,)
+            if code not in success_codes or not os.path.isfile(self.vsf_subtitle):
                 raise RuntimeError(
                     f"VideoSubFinder failed to extract subtitle timings (exit code {code})."
                 )
+            if is_windows and self._vsf_error_log_mtime(error_log) not in (
+                None,
+                error_log_mtime,
+            ):
+                raise RuntimeError(
+                    f"VideoSubFinder reported an error while extracting subtitle timings. See {error_log}."
+                )
         finally:
             self.vsf_running = False
+
+    @staticmethod
+    def _vsf_error_log_mtime(path):
+        try:
+            status = path.stat()
+        except FileNotFoundError:
+            return None
+        return status.st_mtime_ns if status.st_size else None
 
     def filter_watermark(self):
         """
@@ -768,7 +759,52 @@ class SubtitleExtractor:
         if os.path.exists(sample_frame_file_path):
             os.remove(sample_frame_file_path)
 
-    def generate_subtitle_file(self):
+    def _publish_subtitle_files(self):
+        destination = Path(self.subtitle_output_path).absolute()
+        generate_txt = config.generateTxt.value
+        with tempfile.TemporaryDirectory(
+            prefix=".vse-", dir=destination.parent
+        ) as tmp:
+            staged_srt = Path(tmp) / "subtitles.srt"
+            if self.use_vsf:
+                self.generate_subtitle_file_vsf(staged_srt)
+            else:
+                self.generate_subtitle_file(staged_srt)
+            self.update_progress(post=90)
+            if config.wordSegmentation.value and not reformat.execute(
+                staged_srt, config.language.value
+            ):
+                raise RuntimeError("Could not complete subtitle word segmentation.")
+            if generate_txt:
+                self.srt2txt(staged_srt)
+
+            srt_path = destination
+            txt_path = srt_path.with_suffix(".txt")
+            suffix = 2
+            while os.path.lexists(srt_path) or (
+                generate_txt and os.path.lexists(txt_path)
+            ):
+                srt_path = destination.with_stem(f"{destination.stem} ({suffix})")
+                txt_path = srt_path.with_suffix(".txt")
+                suffix += 1
+
+            # Windows rename and POSIX link both fail if the destination already exists.
+            publish = os.rename if os.name == "nt" else os.link
+            if generate_txt:
+                publish(staged_srt.with_suffix(".txt"), txt_path)
+            try:
+                publish(staged_srt, srt_path)
+            except OSError:
+                if generate_txt:
+                    txt_path.unlink()
+                raise
+
+        self.subtitle_output_path = str(srt_path)
+        self.append_output(tr["Main"]["SubLocation"].format(srt_path))
+        if generate_txt:
+            self.append_output(txt_path)
+
+    def generate_subtitle_file(self, output_path):
         """
         生成srt格式的字幕文件
         """
@@ -778,7 +814,7 @@ class SubtitleExtractor:
                 raise RuntimeError("No subtitles were recognized in the selected area.")
             # 保存持续时间不足1秒的字幕行，用于后续处理
             post_process_subtitle = []
-            with open(self.subtitle_output_path, mode="w", encoding="utf-8") as f:
+            with open(output_path, mode="w", encoding="utf-8") as f:
                 for index, content in enumerate(subtitle_content):
                     line_code = index + 1
                     frame_start = self._frame_to_timecode(int(content[0]))
@@ -795,16 +831,13 @@ class SubtitleExtractor:
                         f"{line_code}\n{frame_start} --> {frame_end}\n{frame_content}\n"
                     )
                     f.write(subtitle_line)
-            self.append_output(
-                tr["Main"]["SubLocation"].format(self.subtitle_output_path)
-            )
             # 返回持续时间低于1s的字幕行
             return post_process_subtitle
 
-    def generate_subtitle_file_vsf(self):
+    def generate_subtitle_file_vsf(self, output_path):
         if not self.use_vsf:
             return
-        subs = pysrt.open(self.vsf_subtitle)
+        subs = pysrt.open(self.vsf_subtitle, error_handling=pysrt.ERROR_RAISE)
         if not subs:
             raise RuntimeError(
                 "VideoSubFinder returned no subtitle timings. Check the video decoder and selected area."
@@ -817,11 +850,13 @@ class SubtitleExtractor:
         subtitle_content = self._remove_duplicate_subtitle()
         subtitle_content_start_map = {int(a[0]): a for a in subtitle_content}
         final_subtitles = []
+        matched_text = False
         for sub in subs:
             found = sub.start.no in subtitle_content_start_map
             if found:
                 subtitle_content_line = subtitle_content_start_map[sub.start.no]
                 sub.text = subtitle_content_line[2]
+                matched_text = matched_text or bool(sub.text.strip())
                 end_no = int(subtitle_content_line[1])
                 sub.end = sub_no_map[end_no].end if end_no in sub_no_map else sub.end
                 sub.index = len(final_subtitles) + 1
@@ -834,14 +869,13 @@ class SubtitleExtractor:
                 final_subtitles.append(sub)
                 continue
 
-        if not final_subtitles:
+        if not matched_text:
             raise RuntimeError(
                 "VideoSubFinder found subtitle timings, but no recognized text matched them in the selected area."
             )
         pysrt.SubRipFile(final_subtitles).save(
-            self.subtitle_output_path, encoding="utf-8"
+            output_path, encoding="utf-8"
         )
-        self.append_output(tr["Main"]["SubLocation"].format(self.subtitle_output_path))
 
     def _detect_watermark_area(self):
         """
@@ -1170,18 +1204,6 @@ class SubtitleExtractor:
             image = image.convert("L")
         return image
 
-    def __delete_frame_cache(self):
-        if os.path.exists(self.temp_output_dir):
-            shutil.rmtree(self.temp_output_dir, True)
-
-    def empty_cache(self):
-        """
-        删除字幕提取过程中所有生产的缓存文件
-        """
-        if not config.debugNoDeleteCache.value:
-            if os.path.exists(self.temp_output_dir):
-                shutil.rmtree(self.temp_output_dir, True)
-
     def update_progress(self, ocr=None, frame_extract=None, post=None):
         """
         更新进度条
@@ -1258,10 +1280,7 @@ class SubtitleExtractor:
 
     def srt2txt(self, srt_file):
         subs = pysrt.open(srt_file, encoding="utf-8")
-        output_path = os.path.join(
-            os.path.dirname(srt_file), Path(srt_file).stem + ".txt"
-        )
-        self.append_output(output_path)
+        output_path = Path(srt_file).with_suffix(".txt")
         with open(output_path, "w", encoding="utf-8") as f:
             f.writelines(f"{sub.text}\n" for sub in subs)
 

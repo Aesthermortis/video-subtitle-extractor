@@ -1,16 +1,17 @@
 import os
 import re
 from multiprocessing import Queue, Process
+from pathlib import Path
 import cv2
 from PIL import ImageFont, ImageDraw, Image
 from tqdm import tqdm
 from backend.tools.ocr import OcrRecogniser, get_coordinates
 from backend.tools.constant import SubtitleArea
 from backend.tools import constant
+from backend.tools.video_capture import seek_video_frame
 from threading import Thread
 import queue
 from types import SimpleNamespace
-import shutil
 import numpy as np
 from collections import namedtuple
 from backend.config import tr
@@ -130,23 +131,19 @@ def paint_chinese_opencv(im, chinese, pos, color):
     return img
 
 
-def ocr_task_consumer(ocr_queue, raw_subtitle_path, sub_area, video_path, options, progress_queue):
+def ocr_task_consumer(ocr_queue, raw_subtitle_path, sub_area, options, progress_queue):
     """
     消费者： 消费ocr_queue，将ocr队列中的数据取出，进行ocr识别，写入字幕文件中
     :param ocr_queue (current_frame_no当前帧帧号, frame 视频帧, dt_box检测框, rec_res识别结果)
     :param raw_subtitle_path
     :param sub_area
-    :param video_path
     :param options
     """
     data = {'i': 1}
     # 初始化文本识别对象
     text_recogniser = OcrRecogniser(options.HARDWARD_ACCELERATOR)
     # 丢失字幕的存储路径
-    ocr_loss_debug_path = os.path.join(os.path.abspath(os.path.splitext(video_path)[0]), 'loss')
-    # 删除之前的缓存垃圾
-    if os.path.exists(ocr_loss_debug_path):
-        shutil.rmtree(ocr_loss_debug_path, True)
+    ocr_loss_debug_path = Path(raw_subtitle_path).parent.parent / 'loss'
 
     raw_subtitles = []
     processed_count = 0
@@ -195,10 +192,7 @@ def ocr_task_producer(ocr_queue, task_queue, progress_queue, video_path, raw_sub
             tbar.update(round(current_frame_no - tbar.n))
             # 设置当前视频帧
             # 如果total_ms不为空，则使用了VSF提取字幕
-            if total_ms is not None:
-                cap.set(cv2.CAP_PROP_POS_MSEC, total_ms)
-            else:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, current_frame_no - 1)
+            seek_video_frame(cap, current_frame_no, total_ms)
             # 读取视频帧
             ret, frame = cap.read()
             if not ret:
@@ -224,9 +218,6 @@ def subtitle_extract_handler(task_queue, progress_queue, video_path, raw_subtitl
     :param sub_area 字幕区域
     :param options 选项
     """
-    # 删除缓存
-    if os.path.exists(raw_subtitle_path):
-        os.remove(raw_subtitle_path)
     # 创建一个OCR队列，大小建议值8-20
     ocr_queue = queue.Queue(20)
     # 创建一个OCR事件生产者线程
@@ -235,7 +226,7 @@ def subtitle_extract_handler(task_queue, progress_queue, video_path, raw_subtitl
                                        daemon=True)
     ocr_event_producer_thread.start()
     try:
-        ocr_task_consumer(ocr_queue, raw_subtitle_path, sub_area, video_path, options, progress_queue)
+        ocr_task_consumer(ocr_queue, raw_subtitle_path, sub_area, options, progress_queue)
     except Exception as error:
         progress_queue.put(str(error))
         raise

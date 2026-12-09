@@ -11,6 +11,7 @@ from qfluentwidgets import CardWidget, FluentIcon, PlainTextEdit, PushButton
 from backend.config import tr
 from backend.tools.process_manager import ProcessManager
 from backend.tools.subtitle_extractor_remote_call import SubtitleExtractorRemoteCall
+from backend.tools.video_capture import read_video_metadata
 from ui.component.task_list_component import TaskListComponent, TaskOptions, TaskStatus
 from ui.component.video_display_component import VideoDisplayComponent
 from ui.icon.my_fluent_icon import MyFluentIcon
@@ -35,7 +36,6 @@ class HomeInterface(QWidget):
         self.running_process = None
         self.child_process_ids = set()
         self.remote_call = None
-        self.running_output_path = None
         self.process_timer = QTimer(self)
         self.process_timer.setInterval(50)
         self.process_timer.timeout.connect(self.poll_extractor)
@@ -355,9 +355,8 @@ class HomeInterface(QWidget):
                 )
                 options[TaskOptions.SUB_AREAS.value] = areas[0] if areas else None
                 task.output_path = None
-                self.running_output_path = task.output_path
                 self.run_subtitle_extractor_process(
-                    task.path, self.running_output_path, options
+                    task.path, task.output_path, options
                 )
                 return
             except Exception as error:
@@ -376,7 +375,7 @@ class HomeInterface(QWidget):
             output_path: 输出文件路径
             options: 选项
         """
-        sr = None
+        published_path = None
         try:
             from backend.main import SubtitleExtractor
 
@@ -403,14 +402,12 @@ class HomeInterface(QWidget):
                 SubtitleExtractorRemoteCall.remote_call_manage_process(queue, pid)
             )
             sr.run()
+            published_path = sr.subtitle_output_path
         except Exception as error:
             SubtitleExtractorRemoteCall.remote_call_catch_error(queue, str(error))
             raise
         finally:
-            if sr:
-                sr.isFinished = True
-                sr.vsf_running = False
-            SubtitleExtractorRemoteCall.remote_call_finish(queue)
+            SubtitleExtractorRemoteCall.remote_call_finish(queue, published_path)
             ProcessManager.instance().terminate_all()
 
     def run_subtitle_extractor_process(self, video_path, output_path, options):
@@ -434,10 +431,11 @@ class HomeInterface(QWidget):
 
     def poll_extractor(self):
         process = self.running_process
-        if process is None:
+        remote_call = self.remote_call
+        if process is None or remote_call is None:
             return
         exit_code = process.exitcode
-        if not self.remote_call.dispatch_pending() or exit_code is None:
+        if not remote_call.dispatch_pending() or exit_code is None:
             return
 
         self.process_timer.stop()
@@ -445,10 +443,12 @@ class HomeInterface(QWidget):
         index = self.current_processing_task_index
         task = self.task_list_component.get_task(index)
         if task and task.status == TaskStatus.PROCESSING:
-            if exit_code == 0:
-                task.output_path = self.running_output_path
+            if exit_code == 0 and remote_call.output_path:
+                task.output_path = remote_call.output_path
                 self.task_list_component.update_task_progress(index, 100)
                 self.task_list_component.update_task_status(index, TaskStatus.COMPLETED)
+            elif exit_code == 0:
+                self.on_task_error("The extractor exited without publishing subtitles.")
             else:
                 self.on_task_error(f"Process exited with code {exit_code}")
         self.release_extractor()
@@ -549,15 +549,19 @@ class HomeInterface(QWidget):
             self.video_cap.release()
             self.video_cap = None
         self.video_cap = cv2.VideoCapture(self.video_path)
-        if not self.video_cap.isOpened():
+        try:
+            metadata = read_video_metadata(self.video_cap, video_path)
+        except RuntimeError as error:
+            self.append_output(str(error))
+            self.video_cap.release()
+            self.video_cap = None
             return False
         ret, frame = self.video_cap.read()
         if not ret:
+            self.video_cap.release()
+            self.video_cap = None
             return False
-        self.frame_count = int(self.video_cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        self.frame_height = int(self.video_cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        self.frame_width = int(self.video_cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        self.fps = self.video_cap.get(cv2.CAP_PROP_FPS)
+        self.frame_count, self.fps, self.frame_width, self.frame_height = metadata
 
         with QSignalBlocker(self.video_slider):
             self.video_slider.setMaximum(self.frame_count)
