@@ -142,28 +142,18 @@ def ocr_task_consumer(ocr_queue, raw_subtitle_path, sub_area, video_path, option
 
     raw_subtitles = []
     processed_count = 0
-    try:
-        while True:
-            try:
-                frame_no, frame, dt_box, rec_res = ocr_queue.get(block=True)
-                if frame_no == -1:
-                    # frame 是生产者统计的总帧数
-                    total_tasks = frame if frame is not None else processed_count
-                    progress_queue.put((-1, total_tasks))
-                    return
-                data['i'] = frame_no
-                extract_subtitles(data, text_recogniser, frame, raw_subtitles, sub_area, options, dt_box,
-                                    rec_res, ocr_loss_debug_path)
-                processed_count += 1
-                progress_queue.put((frame_no, processed_count))
-            except Exception as e:
-                print(e)
-                progress_queue.put(-1)
-                break
-    finally:
-        with open(raw_subtitle_path, mode='w+', encoding='utf-8') as raw_subtitle_file:
-            for line in raw_subtitles:
-                raw_subtitle_file.write(line)
+    for task in iter(ocr_queue.get, None):
+        if isinstance(task, Exception):
+            raise task
+        frame_no, frame, dt_box, rec_res = task
+        data['i'] = frame_no
+        extract_subtitles(data, text_recogniser, frame, raw_subtitles, sub_area, options,
+                          dt_box, rec_res, ocr_loss_debug_path)
+        processed_count += 1
+        progress_queue.put((frame_no, processed_count))
+    with open(raw_subtitle_path, mode='w', encoding='utf-8') as raw_subtitle_file:
+        raw_subtitle_file.writelines(raw_subtitles)
+    progress_queue.put((-1, processed_count))
 
 
 def ocr_task_producer(ocr_queue, task_queue, progress_queue, video_path, raw_subtitle_path):
@@ -175,11 +165,14 @@ def ocr_task_producer(ocr_queue, task_queue, progress_queue, video_path, raw_sub
     :param video_path
     :param raw_subtitle_path
     """
-    cap = cv2.VideoCapture(video_path)
+    cap = None
     tbar = None
     frame_count = 0
-    while True:
-        try:
+    try:
+        cap = cv2.VideoCapture(video_path)
+        if not cap.isOpened():
+            raise RuntimeError(f"Could not open video for OCR: {video_path}")
+        while True:
             # 从任务队列中提取任务信息
             total_frame_count, current_frame_no, dt_box, rec_res, total_ms, default_subtitle_area = task_queue.get(block=True)
             if tbar is None:
@@ -187,11 +180,9 @@ def ocr_task_producer(ocr_queue, task_queue, progress_queue, video_path, raw_sub
             # current_frame 等于-1说明所有视频帧已经读完
             if current_frame_no == -1:
                 # ocr识别队列加入结束标志，附带总帧数
-                ocr_queue.put((-1, frame_count, None, None))
                 # 通过 progress_queue 提前通知总帧数，让主进程可以精确计算进度
                 progress_queue.put((-2, frame_count))
-                # 更新进度条
-                tbar.update(tbar.total - tbar.n)
+                ocr_queue.put(None)
                 break
             tbar.update(round(current_frame_no - tbar.n))
             # 设置当前视频帧
@@ -202,18 +193,19 @@ def ocr_task_producer(ocr_queue, task_queue, progress_queue, video_path, raw_sub
                 cap.set(cv2.CAP_PROP_POS_FRAMES, current_frame_no - 1)
             # 读取视频帧
             ret, frame = cap.read()
-            # 如果读取成功
-            if ret:
-                frame_count += 1
-                # 根据默认字幕位置，则对视频帧进行裁剪，裁剪后处理
-                if default_subtitle_area is not None:
-                    frame = frame_preprocess(default_subtitle_area, frame)
-                # print(f"current_frame_no: {current_frame_no}")
-                ocr_queue.put((current_frame_no, frame, dt_box, rec_res))
-        except Exception as e:
-            print(e)
-            break
-    cap.release()
+            if not ret:
+                raise RuntimeError(f"Could not read video frame {current_frame_no}")
+            frame_count += 1
+            if default_subtitle_area is not None:
+                frame = frame_preprocess(default_subtitle_area, frame)
+            ocr_queue.put((current_frame_no, frame, dt_box, rec_res))
+    except Exception as error:
+        ocr_queue.put(error)
+    finally:
+        if cap is not None:
+            cap.release()
+        if tbar is not None:
+            tbar.close()
 
 
 def subtitle_extract_handler(task_queue, progress_queue, video_path, raw_subtitle_path, sub_area, options):
@@ -235,17 +227,13 @@ def subtitle_extract_handler(task_queue, progress_queue, video_path, raw_subtitl
     ocr_event_producer_thread = Thread(target=ocr_task_producer,
                                        args=(ocr_queue, task_queue, progress_queue, video_path, raw_subtitle_path,),
                                        daemon=True)
-    # 创建一个OCR事件消费者提取线程
-    ocr_event_consumer_thread = Thread(target=ocr_task_consumer,
-                                       args=(ocr_queue, raw_subtitle_path, sub_area, video_path, options, progress_queue,),
-                                       daemon=True)
-    # 开启消费者线程
     ocr_event_producer_thread.start()
-    # 开启生产者线程
-    ocr_event_consumer_thread.start()
-    # join方法让主线程任务结束之后，进入阻塞状态，一直等待其他的子线程执行结束之后，主线程再终止
+    try:
+        ocr_task_consumer(ocr_queue, raw_subtitle_path, sub_area, video_path, options, progress_queue)
+    except Exception as error:
+        progress_queue.put(str(error))
+        raise
     ocr_event_producer_thread.join()
-    ocr_event_consumer_thread.join()
 
 
 def async_start(video_path, raw_subtitle_path, sub_area, options):

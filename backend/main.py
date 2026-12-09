@@ -103,26 +103,37 @@ class SubtitleExtractor:
         """
         运行整个提取视频的步骤
         """
+        with self.lock:
+            self._run()
+
+    def _run(self):
         # 记录开始运行的时间
         start_time = time.time()
-        self.lock.acquire()
         # 重置进度条
         self.update_progress(ocr=0, frame_extract=0, post=0)
-        self.append_output('-----------------------------')
+        self.append_output("-----------------------------")
         # 打印识别语言与识别模式
-        self.append_output(f"  {tr['Main']['RecSubLang']}：{config.language.value}  |  {tr['Main']['RecMode']}：{config.mode.value}")
+        self.append_output(
+            f"  {tr['Main']['RecSubLang']}：{config.language.value}  |  {tr['Main']['RecMode']}：{config.mode.value}"
+        )
         # 如果使用GPU加速，则打印GPU加速提示
         if self.hardware_accelerator.has_accelerator():
-            self.append_output(f"  {tr['Main']['AcceleratorON'].format(self.hardware_accelerator.accelerator_name)}")
+            self.append_output(
+                f"  {tr['Main']['AcceleratorON'].format(self.hardware_accelerator.accelerator_name)}"
+            )
 
         # 打印视频帧数与帧率
-        self.append_output(f"  {tr['Main']['FrameCount']}：{self.frame_count}"
-              f"  |  {tr['Main']['FrameRate']}：{self.fps}")
+        self.append_output(
+            f"  {tr['Main']['FrameCount']}：{self.frame_count}"
+            f"  |  {tr['Main']['FrameRate']}：{self.fps}"
+        )
         # 打印加载模型信息
-        self.append_output(f"  DET: {os.path.basename(self.model_config.DET_MODEL_PATH)}  |  REC: {os.path.basename(self.model_config.REC_MODEL_PATH)}")
-        self.append_output('-----------------------------')
+        self.append_output(
+            f"  DET: {os.path.basename(self.model_config.DET_MODEL_PATH)}  |  REC: {os.path.basename(self.model_config.REC_MODEL_PATH)}"
+        )
+        self.append_output("-----------------------------")
         # 打印视频帧提取开始提示
-        self.append_output(tr['Main']['StartProcessFrame'])
+        self.append_output(tr["Main"]["StartProcessFrame"])
         # 删除缓存
         self.__delete_frame_cache()
         # 若目录不存在，则创建文件夹
@@ -133,46 +144,59 @@ class SubtitleExtractor:
         self.capture_frame_with_subtitle_area()
         # 创建一个字幕OCR识别进程
         subtitle_ocr_process = self.start_subtitle_ocr_async()
-        if self.sub_area is not None:
-            if platform.system() in ['Windows', 'Linux', 'Darwin']:
-                # 使用GPU且使用accurate模式时才开放此方法：
-                if self.hardware_accelerator.has_accelerator() and config.mode.value == 'accurate':
+        try:
+            if self.sub_area is not None and platform.system() in [
+                "Windows",
+                "Linux",
+                "Darwin",
+            ]:
+                if (
+                    self.hardware_accelerator.has_accelerator()
+                    and config.mode.value == "accurate"
+                ):
                     self.extract_frame_by_det()
                 else:
                     self.extract_frame_by_vsf()
             else:
                 self.extract_frame_by_fps()
-        else:
-            self.extract_frame_by_fps()
-
-        # 往字幕OCR任务队列中，添加OCR识别任务结束标志
-        # 任务格式为：(total_frame_count总帧数, current_frame_no当前帧, dt_box检测框, rec_res识别结果, 当前帧时间， subtitle_area字幕区域)
-        self.subtitle_ocr_task_queue.put((self.frame_count, -1, None, None, None, None))
-        # 等待子线程完成
-        subtitle_ocr_process.join()
+            self.subtitle_ocr_task_queue.put(
+                (self.frame_count, -1, None, None, None, None)
+            )
+            subtitle_ocr_process.join()
+            if subtitle_ocr_process.exitcode != 0:
+                raise RuntimeError(
+                    f"OCR process exited with code {subtitle_ocr_process.exitcode}"
+                )
+        finally:
+            if subtitle_ocr_process.is_alive():
+                subtitle_ocr_process.terminate()
+                subtitle_ocr_process.join()
+            self.subtitle_ocr_task_queue.cancel_join_thread()
+            self.subtitle_ocr_task_queue.close()
+            self.subtitle_ocr_progress_queue.put(None)
         # 打印完成提示
-        self.append_output(tr['Main']['FinishProcessFrame'])
-        self.append_output(tr['Main']['FinishFindSub'])
+        self.append_output(tr["Main"]["FinishProcessFrame"])
+        self.append_output(tr["Main"]["FinishFindSub"])
 
         if self.sub_area is None:
-            self.append_output(tr['Main']['StartDetectWaterMark'])
+            self.append_output(tr["Main"]["StartDetectWaterMark"])
             # 询问用户视频是否有水印区域
-            user_input = input(tr['Main']['checkWaterMark']).strip()
-            if user_input == 'y':
+            user_input = input(tr["Main"]["checkWaterMark"]).strip()
+            if user_input == "y":
                 self.filter_watermark()
-                self.append_output(tr['Main']['FinishDetectWaterMark'])
+                self.append_output(tr["Main"]["FinishDetectWaterMark"])
             else:
-                self.append_output('-----------------------------')
+                self.append_output("-----------------------------")
 
         if self.sub_area is None:
-            self.append_output(tr['Main']['StartDeleteNonSub'])
+            self.append_output(tr["Main"]["StartDeleteNonSub"])
             self.filter_scene_text()
-            self.append_output(tr['Main']['FinishDeleteNonSub'])
+            self.append_output(tr["Main"]["FinishDeleteNonSub"])
 
         self.update_progress(post=20)
 
         # 打印开始字幕生成提示
-        self.append_output(tr['Main']['StartGenerateSub'])
+        self.append_output(tr["Main"]["StartGenerateSub"])
         # 判断是否使用了vsf提取字幕
         if self.use_vsf:
             # 如果使用了vsf提取字幕，则使用vsf的字幕生成方法
@@ -185,13 +209,14 @@ class SubtitleExtractor:
 
         if config.wordSegmentation.value:
             reformat.execute(self.subtitle_output_path, config.language.value)
-        self.append_output(tr['Main']['FinishGenerateSub'], f"{round(time.time() - start_time, 2)}s")
-        self.append_output('-----------------------------')
+        self.append_output(
+            tr["Main"]["FinishGenerateSub"], f"{round(time.time() - start_time, 2)}s"
+        )
+        self.append_output("-----------------------------")
         self.update_progress(ocr=100, frame_extract=100, post=100)
         self.isFinished = True
         # 删除缓存文件
         self.empty_cache()
-        self.lock.release()
         if config.generateTxt.value:
             self.srt2txt(self.subtitle_output_path)
 
@@ -628,6 +653,8 @@ class SubtitleExtractor:
         """
         if not self.use_vsf:
             subtitle_content = self._remove_duplicate_subtitle()
+            if not subtitle_content:
+                raise RuntimeError("No subtitles were recognized in the selected area.")
             # 保存持续时间不足1秒的字幕行，用于后续处理
             post_process_subtitle = []
             with open(self.subtitle_output_path, mode='w', encoding='utf-8') as f:
@@ -676,6 +703,8 @@ class SubtitleExtractor:
                 final_subtitles.append(sub)
                 continue
 
+        if not final_subtitles:
+            raise RuntimeError('No subtitles were found in the selected area. Check the area and video decoder.')
         pysrt.SubRipFile(final_subtitles).save(self.subtitle_output_path, encoding='utf-8')
         self.append_output(tr['Main']['SubLocation'].format(self.subtitle_output_path))
 
@@ -1009,8 +1038,13 @@ class SubtitleExtractor:
             total_tasks = None
             while True:
                 value = self.subtitle_ocr_progress_queue.get(block=True)
+                if value is None:
+                    return
+                if isinstance(value, str):
+                    self.append_output(value)
+                    return
                 if notify:
-                    self.append_output(tr['Main']['StartFindSub'])
+                    self.append_output(tr["Main"]["StartFindSub"])
                     notify = False
                 # 生产者告知总帧数 value = (-2, total_tasks)
                 if isinstance(value, tuple) and len(value) == 2 and value[0] == -2:
@@ -1031,14 +1065,17 @@ class SubtitleExtractor:
                     else:
                         ocr_pct = min(99, processed_count)
                     self.update_progress(ocr=ocr_pct)
+
         options = {
-            'REC_CHAR_TYPE': config.language.value,
-            'DROP_SCORE': config.dropScore.value / 100.0,
-            'SUB_AREA_DEVIATION_RATE': config.subtitleAreaDeviationRate.value / 100.0,
-            'DEBUG_OCR_LOSS': config.debugOcrLoss.value,
-            'HARDWARD_ACCELERATOR': self.hardware_accelerator,
+            "REC_CHAR_TYPE": config.language.value,
+            "DROP_SCORE": config.dropScore.value / 100.0,
+            "SUB_AREA_DEVIATION_RATE": config.subtitleAreaDeviationRate.value / 100.0,
+            "DEBUG_OCR_LOSS": config.debugOcrLoss.value,
+            "HARDWARD_ACCELERATOR": self.hardware_accelerator,
         }
-        process, task_queue, progress_queue = subtitle_ocr.async_start(self.video_path, self.raw_subtitle_path, self.sub_area, options)
+        process, task_queue, progress_queue = subtitle_ocr.async_start(
+            self.video_path, self.raw_subtitle_path, self.sub_area, options
+        )
         ProcessManager.instance().add_process(process)
         self.manage_process(process.pid)
         self.subtitle_ocr_task_queue = task_queue
@@ -1092,6 +1129,7 @@ class SubtitleExtractor:
             except Exception as e:
                 traceback.print_exc()
 
+    @staticmethod
     def manage_process(pid):
         pass
 

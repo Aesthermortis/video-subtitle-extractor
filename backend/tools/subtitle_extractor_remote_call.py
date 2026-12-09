@@ -1,5 +1,5 @@
 import multiprocessing
-import threading
+from queue import Empty
 from enum import Enum
 
 class Command(Enum):
@@ -16,23 +16,23 @@ class SubtitleExtractorRemoteCall:
     def __init__(self):
         self.queue = multiprocessing.Queue()
         self.callbacks = {}
-        self.running = True
-        threading.Thread(target=self.run, daemon=True).start()
-    
-    def run(self):
-        try:
-            while self.running:
-                cmd, args = self.queue.get(block=True)
-                if cmd == Command.FINISH:
-                    break
-                callback = self.callbacks.get(cmd)
-                if callback:
-                    callback(*args)
-        finally:
-            self.running = False
 
-    def stop(self):
-        self.running = False
+    def dispatch_pending(self):
+        """Dispatch a bounded batch on the caller's thread. Return True once drained."""
+        for _ in range(128):
+            try:
+                cmd, args = self.queue.get_nowait()
+            except Empty:
+                return True
+            if cmd == Command.FINISH:
+                return True
+            callback = self.callbacks.get(cmd)
+            if callback:
+                callback(*args)
+        return False
+
+    def close(self):
+        self.queue.close()
 
     def register_update_progress_callback(self, callback):
         self.callbacks[Command.PROGRESS] = callback
