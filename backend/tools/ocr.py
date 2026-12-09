@@ -2,15 +2,13 @@ import os
 from backend.config import *
 import importlib
 from paddleocr import PaddleOCR
-from backend.tools.hardware_accelerator import HardwareAccelerator
 from backend.tools.paddle_model_config import PaddleModelConfig
 
 # 加载文本检测+识别模型
 class OcrRecogniser:
-    def __init__(self):
+    def __init__(self, hardware_accelerator):
         self.recogniser = None
-        # 占位，应该由main.py初始化
-        self.hardware_accelerator = HardwareAccelerator()
+        self.hardware_accelerator = hardware_accelerator
 
     @staticmethod
     def y_round(y):
@@ -99,6 +97,7 @@ class OcrRecogniser:
             use_textline_orientation=False,
             text_rec_score_thresh=0,
             device=device,
+            enable_mkldnn=False,
         )
         if model_config.DET_MODEL_NAME:
             kwargs['text_detection_model_name'] = model_config.DET_MODEL_NAME

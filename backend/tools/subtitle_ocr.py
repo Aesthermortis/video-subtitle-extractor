@@ -133,8 +133,7 @@ def ocr_task_consumer(ocr_queue, raw_subtitle_path, sub_area, video_path, option
     """
     data = {'i': 1}
     # 初始化文本识别对象
-    text_recogniser = OcrRecogniser()
-    text_recogniser.hardware_accelerator = options.HARDWARD_ACCELERATOR
+    text_recogniser = OcrRecogniser(options.HARDWARD_ACCELERATOR)
     # 丢失字幕的存储路径
     ocr_loss_debug_path = os.path.join(os.path.abspath(os.path.splitext(video_path)[0]), 'loss')
     # 删除之前的缓存垃圾

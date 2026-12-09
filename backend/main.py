@@ -52,8 +52,6 @@ class SubtitleExtractor:
         # 是否使用硬件加速
         self.hardware_accelerator.set_enabled(config.hardwareAcceleration.value)
         self.model_config = PaddleModelConfig(self.hardware_accelerator)
-        # 创建字幕检测对象
-        self.sub_detector = SubtitleDetect()
         # 视频路径
         self.video_path = vd_path
         self.video_cap = cv2.VideoCapture(vd_path)
@@ -278,8 +276,9 @@ class SubtitleExtractor:
         start_frame_no = 0
         start_end_frame_no = []
         start_frame = None
+        sub_detector = SubtitleDetect()
         if self.ocr is None:
-            self.ocr = OcrRecogniser()
+            self.ocr = OcrRecogniser(self.hardware_accelerator)
         while self.video_cap.isOpened():
             ret, frame = self.video_cap.read()
             # 如果读取视频帧失败（视频读到最后一帧）
@@ -288,7 +287,7 @@ class SubtitleExtractor:
             # 读取视频帧成功
             current_frame_no += 1
             tbar.update(1)
-            dt_boxes, elapse = self.sub_detector.detect_subtitle(frame)
+            dt_boxes, elapse = sub_detector.detect_subtitle(frame)
             has_subtitle = False
             sub_area = self.sub_area
             if sub_area is not None:
@@ -922,7 +921,7 @@ class SubtitleExtractor:
         比较两张图片预测出的字幕区域文本是否相同
         """
         if self.ocr is None:
-            self.ocr = OcrRecogniser()
+            self.ocr = OcrRecogniser(self.hardware_accelerator)
         if img1_no in result_cache:
             area_text1 = result_cache[img1_no]['text']
         else:
