@@ -1,8 +1,7 @@
-import os
 from backend.config import *
-import importlib
 from paddleocr import PaddleOCR
 from backend.tools.paddle_model_config import PaddleModelConfig
+
 
 # 加载文本检测+识别模型
 class OcrRecogniser:
@@ -29,9 +28,9 @@ class OcrRecogniser:
             return [], []
 
         res = results[0]
-        dt_polys = res.get('dt_polys', [])
-        rec_texts = res.get('rec_texts', [])
-        rec_scores = res.get('rec_scores', [])
+        dt_polys = res.get("dt_polys", [])
+        rec_texts = res.get("rec_texts", [])
+        rec_scores = res.get("rec_scores", [])
 
         if len(dt_polys) == 0:
             return [], []
@@ -75,7 +74,9 @@ class OcrRecogniser:
         for coord, rec, box in ranked_res:
             # 将 coordinate 转换回 4 点格式
             xmin, xmax, ymin, ymax = coord
-            sorted_dt_box.append([(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)])
+            sorted_dt_box.append(
+                [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)]
+            )
             sorted_rec_res.append(rec)
 
         return sorted_dt_box, sorted_rec_res
@@ -85,9 +86,9 @@ class OcrRecogniser:
 
         # PaddleOCR 3.x 使用 device 参数替代 use_gpu
         if self.hardware_accelerator.has_cuda():
-            device = 'gpu:0'
+            device = "gpu:0"
         else:
-            device = 'cpu'
+            device = "cpu"
 
         kwargs = dict(
             text_detection_model_dir=model_config.DET_MODEL_PATH,
@@ -100,9 +101,9 @@ class OcrRecogniser:
             enable_mkldnn=False,
         )
         if model_config.DET_MODEL_NAME:
-            kwargs['text_detection_model_name'] = model_config.DET_MODEL_NAME
+            kwargs["text_detection_model_name"] = model_config.DET_MODEL_NAME
         if model_config.REC_MODEL_NAME:
-            kwargs['text_recognition_model_name'] = model_config.REC_MODEL_NAME
+            kwargs["text_recognition_model_name"] = model_config.REC_MODEL_NAME
 
         return PaddleOCR(**kwargs)
 

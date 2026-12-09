@@ -1,18 +1,21 @@
-import cv2
 import multiprocessing
 import traceback
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout
-from PySide6.QtCore import QSignalBlocker, QTimer
-from PySide6.QtGui import QTextCharFormat, QColor
+
+import cv2
 from PySide6 import QtWidgets
-from qfluentwidgets import (PushButton, CardWidget, PlainTextEdit, FluentIcon)
-from ui.setting_interface import SettingInterface
-from ui.component.video_display_component import VideoDisplayComponent
-from ui.component.task_list_component import TaskListComponent, TaskStatus, TaskOptions
-from ui.icon.my_fluent_icon import MyFluentIcon
+from PySide6.QtCore import QSignalBlocker, QTimer
+from PySide6.QtGui import QColor, QTextCharFormat
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from qfluentwidgets import CardWidget, FluentIcon, PlainTextEdit, PushButton
+
 from backend.config import tr
-from backend.tools.subtitle_extractor_remote_call import SubtitleExtractorRemoteCall
 from backend.tools.process_manager import ProcessManager
+from backend.tools.subtitle_extractor_remote_call import SubtitleExtractorRemoteCall
+from ui.component.task_list_component import TaskListComponent, TaskOptions, TaskStatus
+from ui.component.video_display_component import VideoDisplayComponent
+from ui.icon.my_fluent_icon import MyFluentIcon
+from ui.setting_interface import SettingInterface
+
 
 class HomeInterface(QWidget):
     def __init__(self, parent=None):
@@ -55,7 +58,9 @@ class HomeInterface(QWidget):
 
         # 创建视频显示组件
         self.video_display_component = VideoDisplayComponent(self)
-        self.video_display_component.ab_sections_changed.connect(self.ab_sections_changed)
+        self.video_display_component.ab_sections_changed.connect(
+            self.ab_sections_changed
+        )
         self.video_display_component.selections_changed.connect(self.selections_changed)
         left_layout.addWidget(self.video_display_component)
 
@@ -108,17 +113,17 @@ class HomeInterface(QWidget):
         button_layout.setContentsMargins(16, 16, 16, 16)
         button_layout.setSpacing(8)
 
-        self.file_button = PushButton(tr['SubtitleExtractorGUI']['Open'], self)
+        self.file_button = PushButton(tr["SubtitleExtractorGUI"]["Open"], self)
         self.file_button.setIcon(FluentIcon.FOLDER)
         self.file_button.clicked.connect(self.open_file)
         button_layout.addWidget(self.file_button)
 
-        self.run_button = PushButton(tr['SubtitleExtractorGUI']['Run'], self)
+        self.run_button = PushButton(tr["SubtitleExtractorGUI"]["Run"], self)
         self.run_button.setIcon(FluentIcon.PLAY)
         self.run_button.clicked.connect(self.run_button_clicked)
         button_layout.addWidget(self.run_button)
 
-        self.stop_button = PushButton(tr['SubtitleExtractorGUI']['Stop'], self)
+        self.stop_button = PushButton(tr["SubtitleExtractorGUI"]["Stop"], self)
         self.stop_button.setIcon(MyFluentIcon.Stop)
         self.stop_button.setVisible(False)
         self.stop_button.clicked.connect(self.stop_button_clicked)
@@ -154,13 +159,17 @@ class HomeInterface(QWidget):
         get_current_task_index = self.task_list_component.get_current_task_index()
         if get_current_task_index == -1:
             return
-        self.task_list_component.update_task_option(get_current_task_index, TaskOptions.AB_SECTIONS, ab_sections)
+        self.task_list_component.update_task_option(
+            get_current_task_index, TaskOptions.AB_SECTIONS, ab_sections
+        )
 
     def selections_changed(self, selections):
         get_current_task_index = self.task_list_component.get_current_task_index()
         if get_current_task_index == -1:
             return
-        self.task_list_component.update_task_option(get_current_task_index, TaskOptions.SUB_AREAS, selections)
+        self.task_list_component.update_task_option(
+            get_current_task_index, TaskOptions.SUB_AREAS, selections
+        )
 
     def on_task_selected(self, index, file_path):
         """处理任务被选中事件
@@ -233,11 +242,12 @@ class HomeInterface(QWidget):
 
         # 设置视频参数
         self.video_display_component.set_video_parameters(
-            self.frame_width, self.frame_height,
-            self.scaled_width if hasattr(self, 'scaled_width') else None,
-            self.scaled_height if hasattr(self, 'scaled_height') else None,
-            self.border_left if hasattr(self, 'border_left') else 0,
-            self.border_top if hasattr(self, 'border_top') else 0,
+            self.frame_width,
+            self.frame_height,
+            self.scaled_width if hasattr(self, "scaled_width") else None,
+            self.scaled_height if hasattr(self, "scaled_height") else None,
+            self.border_left if hasattr(self, "border_left") else 0,
+            self.border_top if hasattr(self, "border_top") else 0,
             self.fps if self.fps is not None else 30,
         )
 
@@ -276,10 +286,12 @@ class HomeInterface(QWidget):
         # 添加黑边以填充到目标尺寸
         padded = cv2.copyMakeBorder(
             resized,
-            top_border, bottom_border,
-            left_border, right_border,
+            top_border,
+            bottom_border,
+            left_border,
+            right_border,
             cv2.BORDER_CONSTANT,
-            value=[0, 0, 0]
+            value=[0, 0, 0],
         )
 
         # 保存边框信息，用于坐标转换
@@ -489,28 +501,33 @@ class HomeInterface(QWidget):
         Args:
             *args: 要输出的内容，多个参数将用空格连接
         """
-        text = ' '.join(str(arg) for arg in args).rstrip()
+        text = " ".join(str(arg) for arg in args).rstrip()
 
         # 根据消息类型选择颜色
         fmt = QTextCharFormat()
-        if '【完成】' in text or '【结束】' in text:
-            fmt.setForeground(QColor('#10b981'))
-        elif '【处理中】' in text:
-            fmt.setForeground(QColor('#3b82f6'))
-        elif '【警告】' in text or '【重要提示】' in text:
-            fmt.setForeground(QColor('#f59e0b'))
-        elif text.startswith('---'):
-            fmt.setForeground(QColor('#d1d5db'))
-        elif '成功打开视频' in text:
-            fmt.setForeground(QColor('#10b981'))
-        elif '无法打开视频' in text or '请先打开视频' in text or '错误' in text or 'Error' in text:
-            fmt.setForeground(QColor('#ef4444'))
-        elif text.startswith('  '):
-            fmt.setForeground(QColor('#6b7280'))
+        if "【完成】" in text or "【结束】" in text:
+            fmt.setForeground(QColor("#10b981"))
+        elif "【处理中】" in text:
+            fmt.setForeground(QColor("#3b82f6"))
+        elif "【警告】" in text or "【重要提示】" in text:
+            fmt.setForeground(QColor("#f59e0b"))
+        elif text.startswith("---"):
+            fmt.setForeground(QColor("#d1d5db"))
+        elif "成功打开视频" in text:
+            fmt.setForeground(QColor("#10b981"))
+        elif (
+            "无法打开视频" in text
+            or "请先打开视频" in text
+            or "错误" in text
+            or "Error" in text
+        ):
+            fmt.setForeground(QColor("#ef4444"))
+        elif text.startswith("  "):
+            fmt.setForeground(QColor("#6b7280"))
 
         cursor = self.output_text.textCursor()
         cursor.movePosition(cursor.MoveOperation.End)
-        cursor.insertText(text + '\n', fmt)
+        cursor.insertText(text + "\n", fmt)
         print(*args)  # 保持原始的 print 行为
         # 如果启用了自动滚动，则滚动到底部
         if self.auto_scroll:
@@ -552,19 +569,23 @@ class HomeInterface(QWidget):
     def open_file(self):
         files, _ = QtWidgets.QFileDialog.getOpenFileNames(
             self,
-            tr['SubtitleExtractorGUI']['Open'],
+            tr["SubtitleExtractorGUI"]["Open"],
             "",
-            "All Files (*.*);;MP4 Files (*.mp4);;FLV Files (*.flv);;WMV Files (*.wmv);;AVI Files (*.avi)"
+            "All Files (*.*);;MP4 Files (*.mp4);;FLV Files (*.flv);;WMV Files (*.wmv);;AVI Files (*.avi)",
         )
         if files:
             files_loaded = []
             # 倒序打开, 确保第一个视频截图显示在屏幕上
             for path in reversed(files):
                 if self.load_video(path):
-                    self.append_output(f"{tr['SubtitleExtractorGUI']['OpenVideoSuccess']}: {path}")
+                    self.append_output(
+                        f"{tr['SubtitleExtractorGUI']['OpenVideoSuccess']}: {path}"
+                    )
                     files_loaded.append(path)
                 else:
-                    self.append_output(f"{tr['SubtitleExtractorGUI']['OpenVideoFailed']}: {path}")
+                    self.append_output(
+                        f"{tr['SubtitleExtractorGUI']['OpenVideoFailed']}: {path}"
+                    )
             # 正序添加, 确保任务列表顺序一致
             for path in reversed(files_loaded):
                 # 添加到任务列表
