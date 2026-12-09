@@ -5,7 +5,7 @@
 ## 项目简介
 
 ![License](https://img.shields.io/badge/License-Apache%202-red.svg)
-![python version](https://img.shields.io/badge/Python-3.12+-blue.svg)
+![python version](https://img.shields.io/badge/Python-3.13-blue.svg)
 ![support os](https://img.shields.io/badge/OS-Windows/macOS/Linux-green.svg)  
 
 Video-subtitle-extractor (VSE) 是一款将视频中的硬字幕提取为外挂字幕文件(srt格式)的软件
@@ -57,15 +57,9 @@ Video-subtitle-extractor (VSE) 是一款将视频中的硬字幕提取为外挂�
 
 > 这样就可以把文本中出现的所有“威筋”替换为“威胁”，所有的“性感荷官在线发牌”文本删除
 
-- 视频以及程序路径请**不要带中文和空格**，否则可能出现未知错误！！！
+- 如果旧版预编译程序无法打开含空格或非 ASCII 字符的路径，可以尝试使用简短的 ASCII 路径。
 
- > 如：以下存放视频和代码的路径都不行
- >
- > D:\下载\vse\运行程序.exe（路径含中文）
- >
- > E:\study\kaoyan\sanshang youya.mp4 （路径含空格） 
-
-- 直接下载压缩包解压运行，如果不能运行再按照下面的教程，尝试源码安装conda环境运行
+- 下载并解压压缩包后即可运行。使用源码时请参见[通过 uv 运行源码](#通过-uv-运行源码)。
 
 **下载地址**：<a href="https://github.com/YaoFANGUK/video-subtitle-extractor/releases"> Release </a>
 
@@ -86,144 +80,65 @@ Video-subtitle-extractor (VSE) 是一款将视频中的硬字幕提取为外挂�
 
 ## 演示
 
-- GUI版：[点击查看GPU版本源码运行的安装教程 👈](https://www.bilibili.com/video/bv11L4y1Y7Tj)
+- GUI版：[查看旧版 GPU 安装教程](https://www.bilibili.com/video/bv11L4y1Y7Tj)
 
 <p style="text-align:center;"><img src="https://github.com/YaoFANGUK/video-subtitle-extractor/raw/main/design/demo.gif" alt="demo.gif"/></p>
 
 
-## 源码使用说明
+## 通过 uv 运行源码
 
-#### 1. 安装 Python
+安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)，然后在仓库根目录执行以下命令。uv 根据 `.python-version` 安装指定的 Python 3.13 版本并创建 `.venv`，无需将 Python 加入 PATH。
 
-请确保您已经安装了 Python 3.12+
-
-- Windows 用户可以前往 [Python 官网](https://www.python.org/downloads/windows/) 下载并安装 Python
-- MacOS 用户可以使用 Homebrew 安装：
-  ```shell
-  brew install python@3.12
-  ```
-- Linux 用户可以使用包管理器安装，例如 Ubuntu/Debian：
-  ```shell
-  sudo apt update && sudo apt install python3.12 python3.12-venv python3.12-dev
-  ```
-
-#### 2. 安装依赖文件
-
-请使用虚拟环境来管理项目依赖，避免与系统环境冲突
-
-（1）创建虚拟环境并激活
-```shell
-python -m venv videoEnv
+```sh
+uv python install --no-bin
+uv sync --locked --group cpu
+uv run --locked --group cpu python gui.py
 ```
 
-- Windows：
-```shell
-videoEnv\\Scripts\\activate
-```
-- MacOS/Linux：
-```shell
-source videoEnv/bin/activate
-```
+按系统和硬件选择一个运行环境组来安装 PaddlePaddle。`uv sync` 和后续 `uv run` 使用相同的 `--group`。
 
-#### 3. 创建并激活项目目录
+| 运行环境组 | 锁文件覆盖的平台 | 推理环境 |
+| --- | --- | --- |
+| `cpu` | Windows x64、Linux x86-64、Apple Silicon macOS | PaddlePaddle 3.3.1 CPU 版 |
+| `cuda` | Windows x64、Linux x86-64 | 从官方 CUDA 12.9 索引安装 PaddlePaddle GPU 3.3.1，需要[兼容的 NVIDIA 驱动](https://docs.nvidia.com/cuda/archive/12.9.0/cuda-toolkit-release-notes/index.html)。 |
+| `directml` | Windows x64 | 安装 PaddlePaddle 3.3.1 CPU 版和 ONNX Runtime DirectML。VSE 能检测该执行提供程序，当前 OCR 流程使用 Paddle CPU 或 CUDA。 |
 
-切换到源码所在目录：
-```shell
-cd <源码所在目录>
-```
-> 例如：如果您的源代码放在 D 盘的 tools 文件夹下，并且源代码的文件夹名为 video-subtitle-extractor，则输入：
-> ```shell
-> cd D:/tools/video-subtitle-extractor-main
-> ```
+使用 NVIDIA GPU 识别字幕时，将命令中的参数换成 `--group cuda`，并在 VSE 中启用硬件加速。可以用下列命令检查 Paddle 能否在 GPU 上完成一次运算。
 
-#### 4. 安装合适的运行环境
-
-本项目支持 CUDA（NVIDIA显卡加速）、CPU（无 GPU）、DirectML（AMD、Intel等GPU/APU加速）、ONNX四种运行模式
-
-##### (1) CUDA（NVIDIA 显卡用户）
-
-> 请确保您的 NVIDIA 显卡驱动支持所选 CUDA 版本
-
-- 推荐 CUDA 11.8，对应 cuDNN 8.6.0
-
-- 安装 CUDA：
-  - Windows：[CUDA 11.8 下载](https://developer.download.nvidia.com/compute/cuda/11.8.0/local_installers/cuda_11.8.0_522.06_windows.exe)
-  - Linux：
-    ```shell
-    wget https://developer.download.nvidia.com/compute/cuda/11.8.0/local_installers/cuda_11.8.0_520.61.05_linux.run
-    sudo sh cuda_11.8.0_520.61.05_linux.run
-    ```
-  - MacOS 不支持 CUDA
-
-- 安装 cuDNN（CUDA 11.8 对应 cuDNN 8.6.0）：
-  - [Windows cuDNN 8.6.0 下载](https://developer.download.nvidia.cn/compute/redist/cudnn/v8.6.0/local_installers/11.8/cudnn-windows-x86_64-8.6.0.163_cuda11-archive.zip)
-  - [Linux cuDNN 8.6.0 下载](https://developer.download.nvidia.cn/compute/redist/cudnn/v8.6.0/local_installers/11.8/cudnn-linux-x86_64-8.6.0.163_cuda11-archive.tar.xz)
-  - 安装方法请参考 NVIDIA 官方文档
-
-- 安装 PaddlePaddle GPU 版本（CUDA 11.8）：
-  ```shell
-  pip install paddlepaddle-gpu==3.3.1 -i https://www.paddlepaddle.org.cn/packages/stable/cu118/
-  pip install -r requirements.txt
-  ```
-
-##### (2) DirectML（AMD、Intel等GPU/APU加速卡用户）
-
-- 适用于 Windows 设备的 AMD/NVIDIA/Intel GPU
-- 安装 ONNX Runtime DirectML 版本：
-  ```shell
-  pip install paddlepaddle==3.3.1 -i https://www.paddlepaddle.org.cn/packages/stable/cpu/
-  pip install -r requirements.txt
-  pip install -r requirements_directml.txt
-  ```
-
-##### (3) ONNX (适合macOS、AMD ROCm等环境加速用户, 基础环境与DirectML方式一致，未测试！)
-
-- 使用这个方式部署请勿反馈Issues
-- 适用于 Linux 或 macOS 设备的 AMD/Metal GPU/Apple Silicon GPU
-- 安装 ONNX Runtime DirectML 版本：
-  ```shell
-  pip install paddlepaddle==3.3.1 -i https://www.paddlepaddle.org.cn/packages/stable/cpu/
-  pip install -r requirements.txt
-
-  # 阅读文档 https://onnxruntime.ai/docs/execution-providers/
-  # 根据你的设备选择合适的执行后端, 参考requirements_directml.txt文件修改成合适你环境的依赖
-
-  # 例如:
-  # requirements_coreml.txt
-  #   paddle2onnx==1.3.1
-  #   onnxruntime-coreml==1.13.1
-
-  pip install -r requirements_coreml.txt
-  ```
-
-##### (4) CPU 运行（无 GPU 加速）
-
-- 适用于没有 GPU 或不希望使用 GPU 的情况
-- 直接安装 CPU 版本 PaddlePaddle：
-  ```shell
-  pip install paddlepaddle==3.3.1 -i https://www.paddlepaddle.org.cn/packages/stable/cpu/
-  pip install -r requirements.txt
-  ```
-
-#### 5. 运行程序
-
-- 运行图形化界面版本（GUI）
-
-```shell
-python gui.py
+```sh
+uv run --locked --group cuda python -c "import paddle; paddle.set_device('gpu:0'); result = paddle.ones([1]) + 1; print(result.place, result.numpy())"
 ```
 
-- 运行命令行版本（CLI）
+命令行版本的入口为 `uv run --locked --group cpu python -m backend.main`，请使用已选的运行环境组。
 
-```shell
-python ./backend/main.py
+源码环境由 `pyproject.toml` 和 `uv.lock` 定义。现有的 `requirements*.txt` 用于旧版打包流程。uv 的 DirectML 组使用 ONNX Runtime 1.20.1 的 Python 3.13 wheel。旧版 Paddle2ONNX 1.3.1 没有 Python 3.13 wheel，当前提取器也不调用它。
+
+### 开发检查
+
+默认开发组在 `.venv` 中安装 Ruff 和 ty。
+
+```sh
+uv run --locked --group cpu ruff check gui.py backend ui test
+uv run --locked --group cpu ruff format --check gui.py backend ui test
+uv run --locked --group cpu ty check gui.py backend ui test
+uv run --locked --group cpu python -m unittest discover -s test -v
+```
+
+请使用已选的运行环境组。全仓库的 lint、格式和类型检查会报告已有的问题。unittest 运行 `test/` 下的提取测试。旧版 Sushi 回归脚本需要单独配置兼容的 Python 和测试数据。
+
+在配有 NVIDIA CUDA 的 Windows 上，可以用 PowerShell 启用端到端测试。测试生成一个 Unicode 文件名的 AV1 短片，并在自动、快速和精准模式下验证 SRT 文本与时间。
+
+```powershell
+$env:VSE_TEST_CUDA = '1'
+uv run --locked --group cuda python -m unittest discover -s test -v
+Remove-Item Env:VSE_TEST_CUDA
 ```
 
 ## 常见问题与解决方案
 
 #### 1. 运行不正常/没有结果/cuda及cudnn问题
 
-解决方案：根据自己的显卡型号、显卡驱动版本，安装对应的cuda与cudnn
+使用源码时，请检查所选运行环境组并执行上方的 GPU 检查命令。使用预编译版本时，请按该版本的要求配置驱动和运行库。
 
 #### 2. 7z文件解压错误
 

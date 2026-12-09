@@ -5,7 +5,7 @@
 ## Introduction
 
 ![License](https://img.shields.io/badge/License-Apache%202-red.svg)
-![python version](https://img.shields.io/badge/Python-3.12+-blue.svg)
+![python version](https://img.shields.io/badge/Python-3.13-blue.svg)
 ![support os](https://img.shields.io/badge/OS-Windows/macOS/Linux-green.svg)
 
 Video-subtitle-extractor (VSE) is a software that extracts hard-coded subtitles from videos into external subtitle files (SRT format).
@@ -58,15 +58,9 @@ Key features:
 
 > This will replace all occurrences of "威筋" with "威胁" and delete all "性感荷官在线发牌" text
 
-- Please **do not use Chinese characters or spaces** in video and program paths, otherwise unexpected errors may occur!!!
+- If an older prebuilt release cannot open a path with spaces or non-ASCII characters, try a short ASCII path.
 
-  > For example, the following paths are NOT acceptable:
-  >
-  > D:\下载\vse\运行程序.exe (path contains Chinese characters)
-  >
-  > E:\study\kaoyan\sanshang youya.mp4 (path contains spaces)
-
-- Download the compressed package, extract it, and run directly. If it doesn't work, try the source code installation with conda environment as described below.
+- Download the compressed package, extract it, and run directly. For the source checkout, use the [uv setup](#run-from-source-with-uv).
 
 **Download**: <a href="https://github.com/YaoFANGUK/video-subtitle-extractor/releases"> Release </a>
 
@@ -89,145 +83,65 @@ Key features:
 
 ## Demo
 
-- GUI version: [Click to view GPU version source code installation tutorial](https://www.bilibili.com/video/bv11L4y1Y7Tj)
+- GUI version: [View the legacy GPU setup tutorial](https://www.bilibili.com/video/bv11L4y1Y7Tj)
 
 <p style="text-align:center;"><img src="https://github.com/YaoFANGUK/video-subtitle-extractor/raw/main/design/demo.gif" alt="demo.gif"/></p>
 
 
-## Source Code Usage Guide
+## Run from source with uv
 
-#### 1. Install Python
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run the commands below from the repository root. uv installs the Python 3.13 version pinned in `.python-version` and creates `.venv`. The interpreter does not need to be on PATH.
 
-Make sure you have Python 3.12+ installed.
-
-- Windows users can download and install Python from the [Python official website](https://www.python.org/downloads/windows/)
-- MacOS users can install via Homebrew:
-  ```shell
-  brew install python@3.12
-  ```
-- Linux users can install via package manager, e.g. Ubuntu/Debian:
-  ```shell
-  sudo apt update && sudo apt install python3.12 python3.12-venv python3.12-dev
-  ```
-
-#### 2. Install Dependencies
-
-Use a virtual environment to manage project dependencies and avoid conflicts with the system environment.
-
-(1) Create and activate a virtual environment
-```shell
-python -m venv videoEnv
+```sh
+uv python install --no-bin
+uv sync --locked --group cpu
+uv run --locked --group cpu python gui.py
 ```
 
-- Windows:
-```shell
-videoEnv\\Scripts\\activate
-```
-- MacOS/Linux:
-```shell
-source videoEnv/bin/activate
-```
+Choose one runtime profile to install PaddlePaddle. Use the same `--group` for `uv sync` and subsequent `uv run` commands.
 
-#### 3. Navigate to the Project Directory
+| Profile | Platforms in the lockfile | Runtime |
+| --- | --- | --- |
+| `cpu` | Windows x64, Linux x86-64, macOS Apple Silicon | PaddlePaddle 3.3.1 on CPU |
+| `cuda` | Windows x64, Linux x86-64 | PaddlePaddle GPU 3.3.1 from the official CUDA 12.9 index. Requires a [compatible NVIDIA driver](https://docs.nvidia.com/cuda/archive/12.9.0/cuda-toolkit-release-notes/index.html). |
+| `directml` | Windows x64 | PaddlePaddle 3.3.1 on CPU with ONNX Runtime DirectML installed. VSE can detect the provider, but its OCR pipeline currently selects Paddle CPU or CUDA. |
 
-Switch to the source code directory:
-```shell
-cd <source-code-directory>
-```
-> For example: if your source code is in the tools folder on drive D, and the source code folder is named video-subtitle-extractor, enter:
-> ```shell
-> cd D:/tools/video-subtitle-extractor-main
-> ```
+For NVIDIA OCR, substitute `--group cuda` and enable **Hardware Acceleration** in VSE. To check that Paddle can execute an operation on the GPU, run:
 
-#### 4. Install the Appropriate Runtime Environment
-
-This project supports four runtime modes: CUDA (NVIDIA GPU acceleration), CPU (no GPU), DirectML (AMD, Intel GPU/APU acceleration), and ONNX.
-
-##### (1) CUDA (NVIDIA GPU Users)
-
-> Please ensure your NVIDIA GPU driver supports the selected CUDA version.
-
-- Recommended: CUDA 11.8 with cuDNN 8.6.0
-
-- Install CUDA:
-  - Windows: [CUDA 11.8 Download](https://developer.download.nvidia.com/compute/cuda/11.8.0/local_installers/cuda_11.8.0_522.06_windows.exe)
-  - Linux:
-    ```shell
-    wget https://developer.download.nvidia.com/compute/cuda/11.8.0/local_installers/cuda_11.8.0_520.61.05_linux.run
-    sudo sh cuda_11.8.0_520.61.05_linux.run
-    ```
-  - MacOS does not support CUDA
-
-- Install cuDNN (CUDA 11.8 requires cuDNN 8.6.0):
-  - [Windows cuDNN 8.6.0 Download](https://developer.download.nvidia.cn/compute/redist/cudnn/v8.6.0/local_installers/11.8/cudnn-windows-x86_64-8.6.0.163_cuda11-archive.zip)
-  - [Linux cuDNN 8.6.0 Download](https://developer.download.nvidia.cn/compute/redist/cudnn/v8.6.0/local_installers/11.8/cudnn-linux-x86_64-8.6.0.163_cuda11-archive.tar.xz)
-  - Please refer to NVIDIA official documentation for installation instructions
-
-- Install PaddlePaddle GPU version (CUDA 11.8):
-  ```shell
-  pip install paddlepaddle-gpu==3.3.1 -i https://www.paddlepaddle.org.cn/packages/stable/cu118/
-  pip install -r requirements.txt
-  ```
-
-##### (2) DirectML (AMD, Intel GPU/APU Users)
-
-- Suitable for AMD/NVIDIA/Intel GPUs on Windows
-- Install ONNX Runtime DirectML version:
-  ```shell
-  pip install paddlepaddle==3.3.1 -i https://www.paddlepaddle.org.cn/packages/stable/cpu/
-  pip install -r requirements.txt
-  pip install -r requirements_directml.txt
-  ```
-
-##### (3) ONNX (For macOS, AMD ROCm, etc. — uses the same base setup as DirectML, untested!)
-
-- Please do not submit issues if using this deployment method
-- Suitable for AMD/Metal GPU/Apple Silicon GPU on Linux or macOS
-- Install ONNX Runtime:
-  ```shell
-  pip install paddlepaddle==3.3.1 -i https://www.paddlepaddle.org.cn/packages/stable/cpu/
-  pip install -r requirements.txt
-
-  # Read the documentation at https://onnxruntime.ai/docs/execution-providers/
-  # Choose the appropriate execution backend for your device.
-  # Refer to requirements_directml.txt and modify the dependencies for your environment.
-
-  # For example:
-  # requirements_coreml.txt
-  #   paddle2onnx==1.3.1
-  #   onnxruntime-coreml==1.13.1
-
-  pip install -r requirements_coreml.txt
-  ```
-
-##### (4) CPU Mode (No GPU Acceleration)
-
-- Suitable for systems without a GPU or when GPU usage is not desired
-- Install the CPU version of PaddlePaddle directly:
-  ```shell
-  pip install paddlepaddle==3.3.1 -i https://www.paddlepaddle.org.cn/packages/stable/cpu/
-  pip install -r requirements.txt
-  ```
-
-#### 5. Run the Program
-
-- Run the GUI version:
-
-```shell
-python gui.py
+```sh
+uv run --locked --group cuda python -c "import paddle; paddle.set_device('gpu:0'); result = paddle.ones([1]) + 1; print(result.place, result.numpy())"
 ```
 
-- Run the CLI version:
+For the command-line extractor, run `uv run --locked --group cpu python -m backend.main` with the selected profile.
 
-```shell
-python ./backend/main.py
+`pyproject.toml` and `uv.lock` define the source environment. The existing `requirements*.txt` files belong to the legacy packaging workflow. The uv DirectML profile uses the Python 3.13 wheel for ONNX Runtime 1.20.1. The legacy Paddle2ONNX 1.3.1 dependency has no Python 3.13 wheel and is unused by the extractor.
+
+### Development checks
+
+The default development group installs Ruff and ty into `.venv`.
+
+```sh
+uv run --locked --group cpu ruff check gui.py backend ui test
+uv run --locked --group cpu ruff format --check gui.py backend ui test
+uv run --locked --group cpu ty check gui.py backend ui test
+uv run --locked --group cpu python -m unittest discover -s test -v
+```
+
+Use the selected runtime group in these commands. The whole-tree lint, format, and type checks report pre-existing diagnostics. The unittest runner discovers the extraction checks in `test/`. The legacy Sushi regression script remains separate and requires its own compatible Python and fixtures.
+
+On Windows with NVIDIA CUDA, the following PowerShell command enables the end-to-end test. It generates an AV1 clip with a Unicode name and verifies the SRT text and timing in Auto, Fast and Accurate.
+
+```powershell
+$env:VSE_TEST_CUDA = '1'
+uv run --locked --group cuda python -m unittest discover -s test -v
+Remove-Item Env:VSE_TEST_CUDA
 ```
 
 ## FAQ
 
 #### 1. Program not working / no results / CUDA and cuDNN issues
 
-Solution: Install the appropriate CUDA and cuDNN versions based on your GPU model and driver version.
+For the source environment, check the selected profile and run the GPU check above. For a prebuilt release, use the driver and runtime required by that release.
 
 #### 2. 7z file extraction error
 
