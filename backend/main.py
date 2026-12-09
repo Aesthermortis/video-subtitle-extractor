@@ -23,7 +23,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
 import subprocess
-from backend.config import *
+from backend.config import BASE_DIR, config, tr
 from backend.tools.hardware_accelerator import HardwareAccelerator
 from backend.tools import reformat
 from backend.tools.ocr import OcrRecogniser, get_coordinates
@@ -32,6 +32,7 @@ from backend.tools.paddle_model_config import PaddleModelConfig
 from backend.tools.process_manager import ProcessManager
 from backend.tools.subtitle_detect import SubtitleDetect
 from backend.bean.subtitle_area import SubtitleArea
+from backend.tools.constant import VideoSubFinderDecoder
 import threading
 import platform
 import multiprocessing
@@ -440,85 +441,61 @@ class SubtitleExtractor:
 
     def extract_frame_by_vsf(self):
         """
-       通过调用videoSubFinder获取字幕帧
-       """
+        通过调用videoSubFinder获取字幕帧
+        """
         self.use_vsf = True
+        is_windows = platform.system() == "Windows"
+        decoder = config.videoSubFinderDecoder.value
+        decoder_note = ""
         if self.video_cap:
+            if is_windows and decoder == VideoSubFinderDecoder.OPENCV:
+                fourcc = self.video_cap.get(cv2.CAP_PROP_FOURCC)
+                if fourcc in (
+                    cv2.VideoWriter_fourcc(*"AV01"),
+                    cv2.VideoWriter_fourcc(*"av01"),
+                ):
+                    decoder = VideoSubFinderDecoder.FFMPEG
+                    decoder_note = " (AV1 compatibility on Windows)"
             self.video_cap.release()
             self.video_cap = None
-        def count_process():
-            duration_ms = (self.frame_count / self.fps) * 1000
-            last_total_ms = 0
-            processed_image = set()
-            rgb_images_path = os.path.join(self.temp_output_dir, 'RGBImages')
-            time_pattern = re.compile(r'^\d+_\d+_\d+_\d+__')
-            while self.vsf_running and not self.isFinished:
-                time.sleep(0.2)
-                # 如果还没有rgb_images_path说明vsf还没处理完
-                if not os.path.exists(rgb_images_path):
-                    # 继续等待
-                    continue
-                try:
-                    # 将列表按文件名排序
-                    rgb_images = sorted(os.listdir(rgb_images_path))
-                    for rgb_image in rgb_images:
-                        # 如果当前图片已被处理，则跳过
-                        if rgb_image in processed_image:
-                            continue
-                        if not time_pattern.match(rgb_image):
-                            continue
-                        # self.append_output('rgb_image: ', rgb_image)
-                        processed_image.add(rgb_image)
-                        # 根据vsf生成的文件名读取时间
-                        h, m, s, ms = rgb_image.split('__')[0].split('_')
-                        total_ms = int(ms) + int(s) * 1000 + int(m) * 60 * 1000 + int(h) * 60 * 60 * 1000
-                        if total_ms > last_total_ms:
-                            frame_no = int(total_ms / self.fps)
-                            task = (self.frame_count, frame_no, None, None, total_ms, config.subtitleArea.value)
-                            self.subtitle_ocr_task_queue.put(task)
-                        last_total_ms = total_ms
-                        if total_ms / duration_ms >= 1:
-                            self.update_progress(frame_extract=100)
-                            return
-                        else:
-                            self.update_progress(frame_extract=(total_ms / duration_ms) * 100)
-                # 文件被清理了
-                except FileNotFoundError:
-                    return
+        seen_timestamps = set()
+        time_pattern = re.compile(r"^(\d+)_(\d+)_(\d+)_(\d+)(?:__|$)")
 
-        def vsf_output(out, ):
-            duration_ms = (self.frame_count / self.fps) * 1000
-            last_total_ms = 0
-            for line in iter(out.readline, b''):
-                line = line.decode("utf-8")
-                # self.append_output('line', line, type(line), line.startswith('Frame: '))
-                if line.startswith('Frame: '):
-                    line = line.replace("\n", "")
-                    line = line.replace("Frame: ", "")
-                    h, m, s, ms = line.split('__')[0].split('_')
-                    total_ms = int(ms) + int(s) * 1000 + int(m) * 60 * 1000 + int(h) * 60 * 60 * 1000
-                    if total_ms > last_total_ms:
-                        frame_no = int(total_ms / self.fps)
-                        task = (self.frame_count, frame_no, None, None, total_ms, config.subtitleArea.value)
-                        self.subtitle_ocr_task_queue.put(task)
-                    last_total_ms = total_ms
-                    if total_ms / duration_ms >= 1:
-                        self.update_progress(frame_extract=100)
-                        return
-                    else:
-                        self.update_progress(frame_extract=(total_ms / duration_ms) * 100)
-                else:
-                    self.append_output(line.strip())
-            out.close()
+        def enqueue_frame(filename):
+            match = time_pattern.match(filename)
+            if not match:
+                return
+            hours, minutes, seconds, ms = map(int, match.groups())
+            total_ms = ((hours * 60 + minutes) * 60 + seconds) * 1000 + ms
+            if total_ms in seen_timestamps:
+                return
+            seen_timestamps.add(total_ms)
+            frame_no = self._timestamp_to_frameno(total_ms)
+            task = (
+                self.frame_count,
+                frame_no,
+                None,
+                None,
+                total_ms,
+                config.subtitleArea.value,
+            )
+            self.subtitle_ocr_task_queue.put(task)
+            self.update_progress(
+                frame_extract=min(100, 100 * frame_no / self.frame_count)
+            )
 
         # 定义videoSubFinder所在路径
-        if platform.system() == 'Windows':
-            path_vsf = os.path.join(BASE_DIR, 'subfinder', 'windows', 'VideoSubFinderWXW.exe')
-        elif platform.system() == 'Darwin':
-            path_vsf = os.path.join(BASE_DIR, 'subfinder', 'macos', 'VideoSubFinderCli')
+        if is_windows:
+            path_vsf = os.path.join(
+                BASE_DIR, "subfinder", "windows", "VideoSubFinderWXW.exe"
+            )
+        elif platform.system() == "Darwin":
+            path_vsf = os.path.join(BASE_DIR, "subfinder", "macos", "VideoSubFinderCli")
             os.chmod(path_vsf, 0o775)
         else:
-            path_vsf = os.path.join(BASE_DIR, 'subfinder', 'linux', 'VideoSubFinderCli.run')
+            path_vsf = os.path.join(
+                BASE_DIR, "subfinder", "linux", "VideoSubFinderCli.run"
+            )
             os.chmod(path_vsf, 0o775)
         # ：图像上半部分所占百分比，取值【0-1】
         top_end = 1 - self.sub_area.ymin / self.frame_height
@@ -528,48 +505,101 @@ class SubtitleExtractor:
         left_end = self.sub_area.xmin / self.frame_width
         # re：图像右半部分所占百分比，取值【0-1】
         right_end = self.sub_area.xmax / self.frame_width
-        if (not self.hardware_accelerator.has_cuda()) and len(self.hardware_accelerator.onnx_providers) > 0:
+        if (not self.hardware_accelerator.has_cuda()) and len(
+            self.hardware_accelerator.onnx_providers
+        ) > 0:
             cpu_count = multiprocessing.cpu_count()
         else:
             # 留2核心来给其他任务使用
             cpu_count = max(multiprocessing.cpu_count() - 2, 1)
         if config.videoSubFinderCpuCores.value > 0:
             cpu_count = config.videoSubFinderCpuCores.value
-        if platform.system() == 'Windows':
-            # 定义执行命令
-            cmd = f"{path_vsf} --use_cuda -c -r -i \"{self.video_path}\" -o \"{self.temp_output_dir}\" -ces \"{self.vsf_subtitle}\" "
-            cmd += f"-te {top_end} -be {bottom_end} -le {left_end} -re {right_end} -nthr {cpu_count} -nocrthr {cpu_count} "
-            cmd += f"--open_video_{config.videoSubFinderDecoder.value.value.lower()} "
-            # 计算进度
-            try:
-                self.vsf_running = True
-                Thread(target=count_process, daemon=True).start()       
-                # 已知BUG: test_chinese_cht.flv在net drive上会导致无法停止, 但在本地不会, 可能是vsf的原因
-                p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=1,
-                                    close_fds='posix' in sys.builtin_module_names, shell=False, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
-                ProcessManager.instance().add_process(p)
-                self.manage_process(p.pid)
-                p.wait()
-            finally:
-                self.vsf_running = False
+        video_path = os.fspath(self.video_path)
+        if (
+            is_windows
+            and decoder == VideoSubFinderDecoder.OPENCV
+            and not video_path.isascii()
+        ):
+            # The bundled OpenCV decoder cannot open some Unicode filenames.
+            import ctypes
+
+            short_path = ctypes.create_unicode_buffer(32768)
+            size = ctypes.windll.kernel32.GetShortPathNameW(
+                video_path, short_path, len(short_path)
+            )
+            if 0 < size < len(short_path) and short_path.value.isascii():
+                video_path = short_path.value
+            else:
+                decoder = VideoSubFinderDecoder.FFMPEG
+                decoder_note = " (Unicode video path)"
+
+        self.append_output(f"VideoSubFinder decoder: {decoder.value}{decoder_note}")
+        cmd = [
+            path_vsf,
+            "-c",
+            "-r",
+            "-i",
+            video_path,
+            "-o",
+            self.temp_output_dir,
+            "-ces",
+            self.vsf_subtitle,
+            "-te",
+            str(top_end),
+            "-be",
+            str(bottom_end),
+            "-le",
+            str(left_end),
+            "-re",
+            str(right_end),
+            "-nthr",
+            str(cpu_count),
+            f"--open_video_{decoder.value.lower()}",
+        ]
+        if self.hardware_accelerator.has_cuda():
+            cmd.append("--use_cuda")
+        if is_windows:
+            cmd.extend(["-nocrthr", str(cpu_count)])
+            process_options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
         else:
-            # 定义执行命令
-            cmd = f"{path_vsf} -c -r -i \"{self.video_path}\" -o \"{self.temp_output_dir}\" -ces \"{self.vsf_subtitle}\" "
-            if self.hardware_accelerator.has_accelerator():
-                cmd += "--use_cuda "
-            cmd += f"-te {top_end} -be {bottom_end} -le {left_end} -re {right_end} -nthr {cpu_count} -dsi "
-            cmd += f"--open_video_{config.videoSubFinderDecoder.value.value.lower()} "
-            self.vsf_running = True
-            try:
-                p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=1,
-                                    close_fds='posix' in sys.builtin_module_names, shell=True,
-                                    start_new_session=True)
-                Thread(target=vsf_output, daemon=True, args=(p.stderr,)).start()
-                ProcessManager.instance().add_process(p)
-                self.manage_process(p.pid)
-                p.wait()
-            finally:
-                self.vsf_running = False
+            cmd.append("-dsi")
+            process_options = {"start_new_session": True, "stderr": subprocess.PIPE}
+
+        self.vsf_running = True
+        try:
+            with subprocess.Popen(cmd, **process_options) as process:
+                ProcessManager.instance().add_process(process)
+                self.manage_process(process.pid)
+                if is_windows:
+                    rgb_dir = Path(self.temp_output_dir) / "RGBImages"
+                    seen_images = set()
+                    while True:
+                        finished = process.poll() is not None
+                        if rgb_dir.is_dir():
+                            new_images = set(os.listdir(rgb_dir)) - seen_images
+                            for name in sorted(new_images):
+                                enqueue_frame(name)
+                            seen_images.update(new_images)
+                        if finished:
+                            break
+                        time.sleep(0.2)
+                else:
+                    for raw_line in process.stderr:
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if line.startswith("Frame: "):
+                            enqueue_frame(line[len("Frame: ") :])
+                        else:
+                            self.append_output(line)
+                code = process.wait()
+            # The bundled Windows CLI also returns 0xffffffff on successful searches.
+            if (is_windows and code not in (0, 0xFFFFFFFF)) or not os.path.isfile(
+                self.vsf_subtitle
+            ):
+                raise RuntimeError(
+                    f"VideoSubFinder failed to extract subtitle timings (exit code {code})."
+                )
+        finally:
+            self.vsf_running = False
     def filter_watermark(self):
         """
         去除原始字幕文本中的水印区域的文本
@@ -709,6 +739,10 @@ class SubtitleExtractor:
         if not self.use_vsf:
             return
         subs = pysrt.open(self.vsf_subtitle)
+        if not subs:
+            raise RuntimeError(
+                "VideoSubFinder returned no subtitle timings. Check the video decoder and selected area."
+            )
         sub_no_map = {}
         for sub in subs:
             sub.start.no = self._timestamp_to_frameno(sub.start.ordinal)
@@ -735,9 +769,13 @@ class SubtitleExtractor:
                 continue
 
         if not final_subtitles:
-            raise RuntimeError('No subtitles were found in the selected area. Check the area and video decoder.')
-        pysrt.SubRipFile(final_subtitles).save(self.subtitle_output_path, encoding='utf-8')
-        self.append_output(tr['Main']['SubLocation'].format(self.subtitle_output_path))
+            raise RuntimeError(
+                "VideoSubFinder found subtitle timings, but no recognized text matched them in the selected area."
+            )
+        pysrt.SubRipFile(final_subtitles).save(
+            self.subtitle_output_path, encoding="utf-8"
+        )
+        self.append_output(tr["Main"]["SubLocation"].format(self.subtitle_output_path))
 
     def _detect_watermark_area(self):
         """
@@ -809,7 +847,7 @@ class SubtitleExtractor:
         return "%02d:%02d:%02d,%03d" % (hours, minutes, seconds, milliseconds)
 
     def _timestamp_to_frameno(self, time_ms):
-        return int(time_ms / self.fps)
+        return round(time_ms * self.fps / 1000)
 
     def _frameno_to_milliseconds(self, frame_no):
         return float(int(frame_no / self.fps * 1000))
