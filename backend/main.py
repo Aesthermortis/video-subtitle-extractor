@@ -280,8 +280,7 @@ class SubtitleExtractor:
         """
         # 计算采样间隔（每隔多少帧取一帧）
         frame_interval = int(self.fps // config.extractFrequency.value)
-        if frame_interval < 1:
-            frame_interval = 1
+        frame_interval = max(frame_interval, 1)
         # 当前视频帧的帧号
         current_frame_no = 0
         total_frames = int(self.frame_count)
@@ -692,7 +691,7 @@ class SubtitleExtractor:
         area_num = ["E", "D", "C", "B", "A"]
         for watermark_area in watermark_areas:
             user_input = input(
-                f"{area_num.pop()}{str(watermark_area)} {tr['Main']['QuestionDelete']}"
+                f"{area_num.pop()}{watermark_area!s} {tr['Main']['QuestionDelete']}"
             ).strip()
             if user_input == "y" or user_input == "\n":
                 with open(self.raw_subtitle_path, mode="r+", encoding="utf-8") as f:
@@ -1258,12 +1257,13 @@ class SubtitleExtractor:
         return process
 
     def srt2txt(self, srt_file):
-        subs = pysrt.open(srt_file, encoding='utf-8')
-        output_path = os.path.join(os.path.dirname(srt_file), Path(srt_file).stem + '.txt')
+        subs = pysrt.open(srt_file, encoding="utf-8")
+        output_path = os.path.join(
+            os.path.dirname(srt_file), Path(srt_file).stem + ".txt"
+        )
         self.append_output(output_path)
-        with open(output_path, 'w', encoding='utf-8') as f:
-            for sub in subs:
-                f.write(f'{sub.text}\n')
+        with open(output_path, "w", encoding="utf-8") as f:
+            f.writelines(f"{sub.text}\n" for sub in subs)
 
     def append_output(self, *args):
         """输出信息到控制台
@@ -1305,7 +1305,7 @@ class SubtitleExtractor:
                     self.isFinished,
                     self.progress_post,
                 )
-            except Exception as e:
+            except Exception:
                 traceback.print_exc()
 
     @staticmethod
@@ -1323,7 +1323,7 @@ if __name__ == "__main__":
             int, input(f"{tr['Main']['ChooseSubArea']} (ymin ymax xmin xmax)：").split()
         )
         subtitle_area = SubtitleArea(y_min, y_max, x_min, x_max)
-    except ValueError as e:
+    except ValueError:
         subtitle_area = None
     # 新建字幕提取对象
     se = SubtitleExtractor(video_path)
