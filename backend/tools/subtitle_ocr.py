@@ -17,7 +17,8 @@ from backend.config import tr
 
 
 def extract_subtitles(data, text_recogniser, img, raw_subtitles,
-                      sub_area, options, dt_box_arg, rec_res_arg, ocr_loss_debug_path):
+                      sub_area, options, dt_box_arg, rec_res_arg, ocr_loss_debug_path,
+                      default_subtitle_area=None):
     """
     提取视频帧中的字幕信息
     """
@@ -25,11 +26,18 @@ def extract_subtitles(data, text_recogniser, img, raw_subtitles,
     dt_box = dt_box_arg
     rec_res = rec_res_arg
     # 如果没有检测结果，则获取检测结果
+    y_offset = 0
     if dt_box is None or rec_res is None:
-        dt_box, rec_res = text_recogniser.predict(img)
+        cropped = frame_preprocess(default_subtitle_area, img)
+        if default_subtitle_area == SubtitleArea.LOWER_PART:
+            y_offset = img.shape[0] - cropped.shape[0]
+        dt_box, rec_res = text_recogniser.predict(cropped)
         # rec_res格式为： ("hello", 0.997)
     # 获取文本坐标
     coordinates = get_coordinates(dt_box)
+    if y_offset:
+        coordinates = [(xmin, xmax, ymin + y_offset, ymax + y_offset)
+                       for xmin, xmax, ymin, ymax in coordinates]
     # 将结果写入txt文本中
     if options.REC_CHAR_TYPE == 'en':
         # 如果识别语言为英文，则去除中文
@@ -145,10 +153,10 @@ def ocr_task_consumer(ocr_queue, raw_subtitle_path, sub_area, video_path, option
     for task in iter(ocr_queue.get, None):
         if isinstance(task, Exception):
             raise task
-        frame_no, frame, dt_box, rec_res = task
+        frame_no, frame, dt_box, rec_res, default_subtitle_area = task
         data['i'] = frame_no
         extract_subtitles(data, text_recogniser, frame, raw_subtitles, sub_area, options,
-                          dt_box, rec_res, ocr_loss_debug_path)
+                          dt_box, rec_res, ocr_loss_debug_path, default_subtitle_area)
         processed_count += 1
         progress_queue.put((frame_no, processed_count))
     with open(raw_subtitle_path, mode='w', encoding='utf-8') as raw_subtitle_file:
@@ -196,9 +204,7 @@ def ocr_task_producer(ocr_queue, task_queue, progress_queue, video_path, raw_sub
             if not ret:
                 raise RuntimeError(f"Could not read video frame {current_frame_no}")
             frame_count += 1
-            if default_subtitle_area is not None:
-                frame = frame_preprocess(default_subtitle_area, frame)
-            ocr_queue.put((current_frame_no, frame, dt_box, rec_res))
+            ocr_queue.put((current_frame_no, frame, dt_box, rec_res, default_subtitle_area))
     except Exception as error:
         ocr_queue.put(error)
     finally:
