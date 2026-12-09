@@ -294,7 +294,9 @@ class SubtitleExtractor:
         frame_lru_list_max_size = 2
         ocr_args_list = []
         compare_ocr_result_cache = {}
-        tbar = tqdm(total=int(self.frame_count), unit='f', position=0, file=sys.__stdout__)
+        tbar = tqdm(
+            total=int(self.frame_count), unit="f", position=0, file=sys.__stdout__
+        )
         first_flag = True
         is_finding_start_frame_no = False
         is_finding_end_frame_no = False
@@ -320,9 +322,12 @@ class SubtitleExtractor:
                 if coordinate_list:
                     for coordinate in coordinate_list:
                         xmin, xmax, ymin, ymax = coordinate
-                        if (sub_area.xmin <= xmin and xmax <= sub_area.xmax
-                                and sub_area.ymin <= ymin
-                                and ymax <= sub_area.ymax):
+                        if (
+                            sub_area.xmin <= xmin
+                            and xmax <= sub_area.xmax
+                            and sub_area.ymin <= ymin
+                            and ymax <= sub_area.ymax
+                        ):
                             has_subtitle = True
                             # 检测到字幕时，如果列表为空，则为字幕头
                             if first_flag:
@@ -338,8 +343,12 @@ class SubtitleExtractor:
                     start_frame_no = current_frame_no
                     dt_box, rec_res = self.ocr.predict(frame)
                     area_text1 = "".join(self.__get_area_text((dt_box, rec_res)))
-                    if start_frame_no not in compare_ocr_result_cache.keys():
-                        compare_ocr_result_cache[current_frame_no] = {'text': area_text1, 'dt_box': dt_box, 'rec_res': rec_res}
+                    if start_frame_no not in compare_ocr_result_cache:
+                        compare_ocr_result_cache[current_frame_no] = {
+                            "text": area_text1,
+                            "dt_box": dt_box,
+                            "rec_res": rec_res,
+                        }
                         frame_lru_list.append((frame, current_frame_no))
                         ocr_args_list.append((self.frame_count, current_frame_no))
                         # 缓存头帧
@@ -347,24 +356,24 @@ class SubtitleExtractor:
                     # 开始找尾
                     is_finding_start_frame_no = False
                     is_finding_end_frame_no = True
-                # 判断是否为最后一帧
-                if is_finding_end_frame_no and current_frame_no == self.frame_count:
-                    is_finding_end_frame_no = False
-                    is_finding_start_frame_no = False
-                    end_frame_no = current_frame_no
-                    frame_lru_list.append((frame, current_frame_no))
-                    ocr_args_list.append((self.frame_count, current_frame_no))
-                    start_end_frame_no.append((start_frame_no, end_frame_no))
                 # 如果在找结束帧的时候
-                if is_finding_end_frame_no:
+                if is_finding_end_frame_no and current_frame_no != start_frame_no:
                     # 判断该帧与头帧ocr内容是否一致,若不一致则找到尾，尾巴为前一帧
-                    if not self._compare_ocr_result(compare_ocr_result_cache, None, start_frame_no, frame, current_frame_no):
-                        is_finding_end_frame_no = False
-                        is_finding_start_frame_no = True
+                    if not self._compare_ocr_result(
+                        compare_ocr_result_cache,
+                        None,
+                        start_frame_no,
+                        frame,
+                        current_frame_no,
+                    ):
                         end_frame_no = current_frame_no - 1
                         frame_lru_list.append((start_frame, end_frame_no))
-                        ocr_args_list.append((self.frame_count, end_frame_no))
+                        if end_frame_no > start_frame_no:
+                            ocr_args_list.append((self.frame_count, end_frame_no))
                         start_end_frame_no.append((start_frame_no, end_frame_no))
+                        start_frame_no = current_frame_no
+                        start_frame = frame
+                        ocr_args_list.append((self.frame_count, start_frame_no))
 
             else:
                 # 如果检测到字幕头后有没有字幕，则找到结尾，尾巴为前一帧
@@ -373,36 +382,58 @@ class SubtitleExtractor:
                     is_finding_end_frame_no = False
                     is_finding_start_frame_no = True
                     frame_lru_list.append((start_frame, end_frame_no))
-                    ocr_args_list.append((self.frame_count, end_frame_no))
+                    if end_frame_no > start_frame_no:
+                        ocr_args_list.append((self.frame_count, end_frame_no))
                     start_end_frame_no.append((start_frame_no, end_frame_no))
 
             while len(frame_lru_list) > frame_lru_list_max_size:
                 frame_lru_list.pop(0)
 
             # if len(start_end_frame_no) > 0:
-                # self.append_output(start_end_frame_no)
+            # self.append_output(start_end_frame_no)
 
             while len(ocr_args_list) > 1:
                 total_frame_count, ocr_info_frame_no = ocr_args_list.pop(0)
-                if current_frame_no in compare_ocr_result_cache:
-                    predict_result = compare_ocr_result_cache[current_frame_no]
-                    dt_box, rec_res = predict_result['dt_box'], predict_result['rec_res']
+                if ocr_info_frame_no in compare_ocr_result_cache:
+                    predict_result = compare_ocr_result_cache[ocr_info_frame_no]
+                    dt_box, rec_res = (
+                        predict_result["dt_box"],
+                        predict_result["rec_res"],
+                    )
                 else:
                     dt_box, rec_res = None, None
                 # subtitle_ocr_task_queue: (total_frame_count总帧数, current_frame_no当前帧, dt_box检测框, rec_res识别结果, 当前帧时间， subtitle_area字幕区域)
-                task = (total_frame_count, ocr_info_frame_no, dt_box, rec_res, None, config.subtitleArea.value)
+                task = (
+                    total_frame_count,
+                    ocr_info_frame_no,
+                    dt_box,
+                    rec_res,
+                    None,
+                    config.subtitleArea.value,
+                )
                 # 添加任务
                 self.subtitle_ocr_task_queue.put(task)
-                self.update_progress(frame_extract=(current_frame_no / self.frame_count) * 100)
+                self.update_progress(
+                    frame_extract=(current_frame_no / self.frame_count) * 100
+                )
 
+        if is_finding_end_frame_no and current_frame_no > start_frame_no:
+            ocr_args_list.append((self.frame_count, current_frame_no))
         while len(ocr_args_list) > 0:
             total_frame_count, ocr_info_frame_no = ocr_args_list.pop(0)
-            if current_frame_no in compare_ocr_result_cache:
-                predict_result = compare_ocr_result_cache[current_frame_no]
-                dt_box, rec_res = predict_result['dt_box'], predict_result['rec_res']
+            if ocr_info_frame_no in compare_ocr_result_cache:
+                predict_result = compare_ocr_result_cache[ocr_info_frame_no]
+                dt_box, rec_res = predict_result["dt_box"], predict_result["rec_res"]
             else:
                 dt_box, rec_res = None, None
-            task = (total_frame_count, ocr_info_frame_no, dt_box, rec_res, None, config.subtitleArea.value)
+            task = (
+                total_frame_count,
+                ocr_info_frame_no,
+                dt_box,
+                rec_res,
+                None,
+                config.subtitleArea.value,
+            )
             # 添加任务
             self.subtitle_ocr_task_queue.put(task)
         self.video_cap.release()
