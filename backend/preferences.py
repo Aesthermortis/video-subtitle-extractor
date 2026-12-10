@@ -1,6 +1,6 @@
 import json
 import tempfile
-from dataclasses import fields
+from dataclasses import fields, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -12,6 +12,7 @@ from backend.extraction_options import (
     ExtractionOptions,
 )
 from backend.localization import DEFAULT_INTERFACE_LANGUAGE, INTERFACE_LANGUAGES
+from backend.tools.constant import SubtitleArea, VideoSubFinderDecoder
 
 PREFERENCES_FILE = Path("config/config.json")
 
@@ -73,12 +74,14 @@ def save_preferences(values: dict[str, Any], path: Path = PREFERENCES_FILE) -> N
             temporary.unlink(missing_ok=True)
 
 
-def interface_language(preferences: dict[str, Any]) -> str:
+def interface_language(
+    preferences: dict[str, Any], *, default: str = DEFAULT_INTERFACE_LANGUAGE
+) -> str:
     window = preferences.get("Window")
     language = window.get("Interface") if isinstance(window, dict) else None
     if isinstance(language, str) and language in INTERFACE_LANGUAGES.values():
         return language
-    return DEFAULT_INTERFACE_LANGUAGE
+    return default
 
 
 def extraction_options_from_preferences(
@@ -116,3 +119,27 @@ def extraction_options_from_preferences(
             value = max(minimum, min(maximum, value))
         options[name] = value
     return ExtractionOptions(**options)
+
+
+def extraction_options_with_overrides(
+    preferences: dict[str, Any], overrides: dict[str, Any]
+) -> ExtractionOptions:
+    changes = overrides.copy()
+    if "subtitle_area" in changes:
+        changes["subtitle_area"] = SubtitleArea(changes["subtitle_area"])
+    if "video_sub_finder_decoder" in changes:
+        changes["video_sub_finder_decoder"] = VideoSubFinderDecoder(
+            changes["video_sub_finder_decoder"]
+        )
+    return replace(extraction_options_from_preferences(preferences), **changes)
+
+
+def save_extraction_defaults(overrides: dict[str, Any]) -> None:
+    options = extraction_options_with_overrides(load_preferences(), overrides)
+    values = {}
+    for key in overrides:
+        value = getattr(options, key)
+        values[_EXTRACTION_KEYS[key]] = (
+            value.value if isinstance(value, Enum) else value
+        )
+    save_preferences({"Main": values})
