@@ -59,7 +59,7 @@ Video-subtitle-extractor (VSE) 是一款将视频中的硬字幕提取为外挂�
 
 - 如果旧版预编译程序无法打开含空格或非 ASCII 字符的路径，可以尝试使用简短的 ASCII 路径。
 
-- 运行此分支请参见[通过 uv 运行源码](#通过-uv-运行源码)。更新源码时，先用 Git 拉取此分支的变更，再使用原运行环境组执行 `uv sync --locked`。预编译版本通过安装时所用的发布渠道更新。
+- 运行此分支请参见[通过 uv 运行源码](#通过-uv-运行源码)。更新源码时，先用 Git 拉取此分支的变更，再重新执行原来的同步命令。预编译版本通过安装时所用的发布渠道更新。
 
 [原项目](https://github.com/YaoFANGUK/video-subtitle-extractor) · [原项目的预编译版本](https://github.com/YaoFANGUK/video-subtitle-extractor/releases)
 
@@ -91,11 +91,11 @@ Video-subtitle-extractor (VSE) 是一款将视频中的硬字幕提取为外挂�
 
 ```sh
 uv python install --no-bin
-uv sync --locked --group cpu
-uv run --locked --group cpu python gui.py
+uv sync --locked --no-dev --group cpu
+uv run --no-sync python -m backend.main
 ```
 
-按系统和硬件选择一个运行环境组来安装 PaddlePaddle。`uv sync` 和后续 `uv run` 使用相同的 `--group`。
+命令行版本会提示输入视频路径和字幕区域。执行 `uv sync` 时，按系统和硬件选择一个运行环境组。示例使用 CPU。
 
 | 运行环境组 | 锁文件覆盖的平台 | 推理环境 |
 | --- | --- | --- |
@@ -103,13 +103,20 @@ uv run --locked --group cpu python gui.py
 | `cuda` | Windows x64、Linux x86-64 | 从官方 CUDA 12.9 索引安装 PaddlePaddle GPU 3.3.1，需要[兼容的 NVIDIA 驱动](https://docs.nvidia.com/cuda/archive/12.9.0/cuda-toolkit-release-notes/index.html)。 |
 | `directml` | Windows x64 | 安装 PaddlePaddle 3.3.1 CPU 版和 ONNX Runtime DirectML。VSE 能检测该执行提供程序，当前 OCR 流程使用 Paddle CPU 或 CUDA。 |
 
-使用 NVIDIA GPU 识别字幕时，将命令中的参数换成 `--group cuda`，并在 VSE 中启用硬件加速。可以用下列命令检查 Paddle 能否在 GPU 上完成一次运算。
+如需安装并启动 Qt 图形界面，在所选运行环境组的同步命令中添加 `--extra gui`。
 
 ```sh
-uv run --locked --group cuda python -c "import paddle; paddle.set_device('gpu:0'); result = paddle.ones([1]) + 1; print(result.place, result.numpy())"
+uv sync --locked --no-dev --group cpu --extra gui
+uv run --no-sync python gui.py
 ```
 
-命令行版本的入口为 `uv run --locked --group cpu python -m backend.main`，请使用已选的运行环境组。
+如需移除图形界面依赖，使用同一个运行环境组重新同步，省略 `--extra gui`。
+
+使用 NVIDIA GPU 识别字幕时，以 `--group cuda` 同步环境，并在 VSE 中启用硬件加速。可以用下列命令检查 Paddle 能否在 GPU 上完成一次运算。
+
+```sh
+uv run --no-sync python -c "import paddle; paddle.set_device('gpu:0'); result = paddle.ones([1]) + 1; print(result.place, result.numpy())"
+```
 
 源码环境由 `pyproject.toml` 和 `uv.lock` 定义。现有的 `requirements*.txt` 用于旧版打包流程。uv 的 DirectML 组使用 ONNX Runtime 1.20.1 的 Python 3.13 wheel。旧版 Paddle2ONNX 1.3.1 没有 Python 3.13 wheel，当前提取器也不调用它。
 
@@ -117,22 +124,32 @@ uv run --locked --group cuda python -c "import paddle; paddle.set_device('gpu:0'
 
 ### 开发检查
 
-默认开发组在 `.venv` 中安装 Ruff 和 ty。
+使用未安装图形界面依赖的 CPU 环境，检查已安装的依赖，并通过命令行实际提取 AV1 视频的字幕。安装验证和常规引擎测试分开运行。
 
 ```sh
-uv run --locked --group cpu ruff check gui.py backend ui test
-uv run --locked --group cpu ruff format --check gui.py backend ui test
-uv run --locked --group cpu ty check gui.py backend ui test
-uv run --locked --group cpu python -m unittest discover -s test -v
+uv sync --locked --no-dev --group cpu
+uv run --no-sync python -m unittest discover -s test/installation -v
+uv run --no-sync python -X utf8 -m unittest discover -s test -v
 ```
 
-请使用已选的运行环境组。全仓库的 lint、格式和类型检查会报告已有的问题。unittest 运行 `test/` 下的提取测试。旧版 Sushi 回归脚本需要单独配置兼容的 Python 和测试数据。
+运行 Qt 测试时需安装图形界面依赖。默认开发组会安装源码检查所需的 Ruff 和 ty。
+
+```sh
+uv sync --locked --group cpu --extra gui
+uv run --no-sync python -m unittest discover -s test/gui -v
+uv run --no-sync ruff check gui.py backend ui test
+uv run --no-sync ruff format --check gui.py backend ui test
+uv run --no-sync ty check gui.py backend ui test
+```
+
+全仓库的 lint、格式和类型检查会报告已有的问题。旧版 Sushi 回归脚本需要单独配置兼容的 Python 和测试数据。
 
 在配有 NVIDIA CUDA 的 Windows 上，可以用 PowerShell 启用端到端测试。测试生成一个 Unicode 文件名的 AV1 短片，并在自动、快速和精准模式下验证 SRT 文本与时间。
 
 ```powershell
+uv sync --locked --no-dev --group cuda
 $env:VSE_TEST_CUDA = '1'
-uv run --locked --group cuda python -m unittest discover -s test -v
+uv run --no-sync python -X utf8 -m unittest discover -s test -v
 Remove-Item Env:VSE_TEST_CUDA
 ```
 

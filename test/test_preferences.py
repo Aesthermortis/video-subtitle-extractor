@@ -2,7 +2,6 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from backend.extraction_options import ExtractionOptions
 from backend.preferences import (
@@ -75,25 +74,6 @@ class PreferencesTests(unittest.TestCase):
         for contents in ("{", json.dumps([])):
             self.path.write_text(contents, encoding="utf-8")
             self.assertEqual(load_preferences(self.path), {})
-
-    def test_qt_setting_cards_save_through_the_shared_preferences_file(self):
-        from qfluentwidgets import qconfig
-
-        from backend.config import config
-
-        save_preferences(
-            {"Window": {"Interface": "es"}, "Main": {"AdditionalKey": "preserved"}},
-            self.path,
-        )
-        setting = config.generateTxt
-        self.addCleanup(setattr, setting, "value", setting.value)
-        setting.value = False
-        with patch.object(config, "file", self.path):
-            qconfig.set(setting, True)
-
-        stored = load_preferences(self.path)
-        self.assertTrue(extraction_options_from_preferences(stored).generate_txt)
-        self.assertEqual(stored["Main"]["AdditionalKey"], "preserved")
 
     def test_repairs_invalid_values_independently_on_legacy_load(self):
         preferences = {

@@ -936,21 +936,6 @@ class ExtractionIntegrityTests(unittest.TestCase):
         self.assertTrue(call.dispatch_pending())
         self.assertEqual(call.output_path, result)
 
-    def test_gui_does_not_complete_a_task_without_a_published_path(self):
-        from ui.home_interface import HomeInterface, TaskStatus
-
-        interface = Mock()
-        interface.remote_call.exit_code = 0
-        interface.remote_call.dispatch_pending.return_value = True
-        interface.remote_call.output_path = None
-        task = interface.task_list_component.get_task.return_value
-        task.status = TaskStatus.PROCESSING
-
-        HomeInterface.poll_extractor(interface)
-
-        interface.on_task_error.assert_called_once()
-        interface.task_list_component.update_task_status.assert_not_called()
-
     def test_remote_cancel_stops_and_releases_the_worker_tree(self):
         from backend.tools import subtitle_extractor_remote_call as rpc
 

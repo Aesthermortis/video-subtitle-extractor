@@ -60,7 +60,7 @@ Key features:
 
 - If an older prebuilt release cannot open a path with spaces or non-ASCII characters, try a short ASCII path.
 
-- Run this fork from source using the [uv setup](#run-from-source-with-uv). To update a source checkout, pull from this fork with Git and rerun `uv sync --locked` with the same runtime group. For packaged builds, get updates from the channel you installed them from.
+- Run this fork from source using the [uv setup](#run-from-source-with-uv). To update a source checkout, pull from this fork with Git and repeat the same sync command. For packaged builds, get updates from the channel you installed them from.
 
 [Original project](https://github.com/YaoFANGUK/video-subtitle-extractor) · [Original project's packaged releases](https://github.com/YaoFANGUK/video-subtitle-extractor/releases)
 
@@ -94,11 +94,11 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run th
 
 ```sh
 uv python install --no-bin
-uv sync --locked --group cpu
-uv run --locked --group cpu python gui.py
+uv sync --locked --no-dev --group cpu
+uv run --no-sync python -m backend.main
 ```
 
-Choose one runtime profile to install PaddlePaddle. Use the same `--group` for `uv sync` and subsequent `uv run` commands.
+The CLI prompts for the video path and subtitle area. Choose one runtime profile when running `uv sync`. The examples use CPU.
 
 | Profile | Platforms in the lockfile | Runtime |
 | --- | --- | --- |
@@ -106,13 +106,20 @@ Choose one runtime profile to install PaddlePaddle. Use the same `--group` for `
 | `cuda` | Windows x64, Linux x86-64 | PaddlePaddle GPU 3.3.1 from the official CUDA 12.9 index. Requires a [compatible NVIDIA driver](https://docs.nvidia.com/cuda/archive/12.9.0/cuda-toolkit-release-notes/index.html). |
 | `directml` | Windows x64 | PaddlePaddle 3.3.1 on CPU with ONNX Runtime DirectML installed. VSE can detect the provider, but its OCR pipeline currently selects Paddle CPU or CUDA. |
 
-For NVIDIA OCR, substitute `--group cuda` and enable **Hardware Acceleration** in VSE. To check that Paddle can execute an operation on the GPU, run:
+To install and launch the Qt GUI, add `--extra gui` to the sync command for your chosen profile.
 
 ```sh
-uv run --locked --group cuda python -c "import paddle; paddle.set_device('gpu:0'); result = paddle.ones([1]) + 1; print(result.place, result.numpy())"
+uv sync --locked --no-dev --group cpu --extra gui
+uv run --no-sync python gui.py
 ```
 
-For the command-line extractor, run `uv run --locked --group cpu python -m backend.main` with the selected profile.
+To remove the GUI packages, sync again with the same runtime group and omit `--extra gui`.
+
+For NVIDIA OCR, sync with `--group cuda` and enable **Hardware Acceleration** in VSE. Check GPU execution with:
+
+```sh
+uv run --no-sync python -c "import paddle; paddle.set_device('gpu:0'); result = paddle.ones([1]) + 1; print(result.place, result.numpy())"
+```
 
 `pyproject.toml` and `uv.lock` define the source environment. The existing `requirements*.txt` files belong to the legacy packaging workflow. The uv DirectML profile uses the Python 3.13 wheel for ONNX Runtime 1.20.1. The legacy Paddle2ONNX 1.3.1 dependency has no Python 3.13 wheel and is unused by the extractor.
 
@@ -120,22 +127,32 @@ The source environment uses PaddleOCR 3.8 with the bundled [PP-OCRv6 inference m
 
 ### Development checks
 
-The default development group installs Ruff and ty into `.venv`.
+Use a CPU environment without the GUI extra to verify both the installed packages and real AV1 extraction through the CLI. The installation tests run separately from the general engine suite.
 
 ```sh
-uv run --locked --group cpu ruff check gui.py backend ui test
-uv run --locked --group cpu ruff format --check gui.py backend ui test
-uv run --locked --group cpu ty check gui.py backend ui test
-uv run --locked --group cpu python -m unittest discover -s test -v
+uv sync --locked --no-dev --group cpu
+uv run --no-sync python -m unittest discover -s test/installation -v
+uv run --no-sync python -X utf8 -m unittest discover -s test -v
 ```
 
-Use the selected runtime group in these commands. The whole-tree lint, format, and type checks report pre-existing diagnostics. The unittest runner discovers the extraction checks in `test/`. The legacy Sushi regression script remains separate and requires its own compatible Python and fixtures.
+Install the GUI extra for the Qt tests. The default development group adds Ruff and ty for source checks.
+
+```sh
+uv sync --locked --group cpu --extra gui
+uv run --no-sync python -m unittest discover -s test/gui -v
+uv run --no-sync ruff check gui.py backend ui test
+uv run --no-sync ruff format --check gui.py backend ui test
+uv run --no-sync ty check gui.py backend ui test
+```
+
+The whole-tree lint, format, and type checks report pre-existing diagnostics. The legacy Sushi regression script requires its own compatible Python and fixtures.
 
 On Windows with NVIDIA CUDA, the following PowerShell command enables the end-to-end test. It generates an AV1 clip with a Unicode name and verifies the SRT text and timing in Auto, Fast and Accurate.
 
 ```powershell
+uv sync --locked --no-dev --group cuda
 $env:VSE_TEST_CUDA = '1'
-uv run --locked --group cuda python -m unittest discover -s test -v
+uv run --no-sync python -X utf8 -m unittest discover -s test -v
 Remove-Item Env:VSE_TEST_CUDA
 ```
 

@@ -23,7 +23,10 @@ import sys
 
 class RejectGuiImports:
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.split(".")[0] in {"PySide6", "qfluentwidgets", "ui"} or fullname == "backend.config":
+        if fullname.split(".")[0] in {
+            "PySide6", "PyQt5", "PyQt6", "shiboken6", "qfluentwidgets",
+            "qframelesswindow", "showinfm", "darkdetect", "ui",
+        } or fullname in {"backend.config", "backend.tools.theme_listener", "gui"}:
             raise AssertionError(f"Extraction imported {fullname}")
 
 sys.meta_path.insert(0, RejectGuiImports())
