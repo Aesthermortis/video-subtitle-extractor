@@ -1,4 +1,8 @@
-from paddleocr import PaddleOCR
+from typing import cast
+
+import numpy as np
+from paddleocr import PaddleOCR, TextRecognition
+from paddlex.inference.pipelines.components import CropByPolys
 
 from backend.tools.paddle_model_config import PaddleModelConfig
 
@@ -7,6 +11,8 @@ from backend.tools.paddle_model_config import PaddleModelConfig
 class OcrRecogniser:
     def __init__(self, hardware_accelerator):
         self.recogniser = None
+        self.region_recogniser = None
+        self.crop_by_polys = CropByPolys(det_box_type="quad")
         self.hardware_accelerator = hardware_accelerator
 
     @staticmethod
@@ -28,9 +34,53 @@ class OcrRecogniser:
             return [], []
 
         res = results[0]
-        rec_polys = res.get("rec_polys", [])
-        rec_texts = res.get("rec_texts", [])
-        rec_scores = res.get("rec_scores", [])
+        return self._format_results(
+            res.get("rec_polys", []),
+            res.get("rec_texts", []),
+            res.get("rec_scores", []),
+        )
+
+    def recognize_regions(self, image, polygons):
+        if self.region_recogniser is None:
+            model_config = PaddleModelConfig()
+            self.region_recogniser = TextRecognition(
+                model_name=model_config.REC_MODEL_NAME,
+                model_dir=model_config.REC_MODEL_PATH,
+                device=self.hardware_accelerator.paddle_device,
+                enable_mkldnn=False,
+            )
+        # PaddleX crops the quadrilaterals into ndarrays in quad mode.
+        crops = cast(list[np.ndarray], self.crop_by_polys(image, polygons))
+        regions = [
+            (polygon, crop)
+            for polygon, crop in zip(polygons, crops, strict=True)
+            if crop.size
+        ]
+        if not regions:
+            return [], []
+
+        # Match the OCR pipeline's aspect-ratio batching and restore polygon order.
+        ordered = sorted(
+            enumerate(regions),
+            key=lambda item: item[1][1].shape[1] / item[1][1].shape[0],
+        )
+        crops = [region[1] for _, region in ordered]
+        predictions = self.region_recogniser.predict(crops, batch_size=6)
+        by_region = {
+            index: prediction
+            for (index, _), prediction in zip(ordered, predictions, strict=True)
+        }
+
+        rec_polys, rec_texts, rec_scores = [], [], []
+        for index, (polygon, _) in enumerate(regions):
+            prediction = by_region[index]
+            if prediction["rec_score"] >= 0:
+                rec_polys.append(polygon)
+                rec_texts.append(prediction["rec_text"])
+                rec_scores.append(prediction["rec_score"])
+        return self._format_results(rec_polys, rec_texts, rec_scores)
+
+    def _format_results(self, rec_polys, rec_texts, rec_scores):
 
         if len(rec_polys) != len(rec_texts) or len(rec_polys) != len(rec_scores):
             raise RuntimeError("PaddleOCR returned mismatched recognition results.")

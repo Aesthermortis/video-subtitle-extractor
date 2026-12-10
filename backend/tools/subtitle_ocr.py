@@ -19,7 +19,7 @@ from backend.config import tr
 
 def extract_subtitles(data, text_recogniser, img, raw_subtitles,
                       sub_area, options, dt_box_arg, rec_res_arg, ocr_loss_debug_path,
-                      default_subtitle_area=None):
+                      origin, debug_frame):
     """
     提取视频帧中的字幕信息
     """
@@ -27,17 +27,16 @@ def extract_subtitles(data, text_recogniser, img, raw_subtitles,
     dt_box = dt_box_arg
     rec_res = rec_res_arg
     # 如果没有检测结果，则获取检测结果
-    y_offset = 0
     if dt_box is None or rec_res is None:
-        cropped = frame_preprocess(default_subtitle_area, img)
-        if default_subtitle_area == SubtitleArea.LOWER_PART:
-            y_offset = img.shape[0] - cropped.shape[0]
-        dt_box, rec_res = text_recogniser.predict(cropped)
+        if not img.size:
+            return
+        dt_box, rec_res = text_recogniser.predict(img)
         # rec_res格式为： ("hello", 0.997)
     # 获取文本坐标
     coordinates = get_coordinates(dt_box)
-    if y_offset:
-        coordinates = [(xmin, xmax, ymin + y_offset, ymax + y_offset)
+    x_offset, y_offset = origin
+    if x_offset or y_offset:
+        coordinates = [(xmin + x_offset, xmax + x_offset, ymin + y_offset, ymax + y_offset)
                        for xmin, xmax, ymin, ymax in coordinates]
     # 将结果写入txt文本中
     if options.REC_CHAR_TYPE == 'en':
@@ -97,7 +96,7 @@ def extract_subtitles(data, text_recogniser, img, raw_subtitles,
         else:
             raw_subtitles.append(f'{str(data["i"]).zfill(8)}\t{coordinate}\t{text}\n')
     # 输出调试信息
-    dump_debug_info(options, line, img, loss_list, ocr_loss_debug_path, sub_area, data)
+    dump_debug_info(options, line, debug_frame, loss_list, ocr_loss_debug_path, sub_area, data)
 
 
 def dump_debug_info(options, line, img, loss_list, ocr_loss_debug_path, sub_area, data):
@@ -132,13 +131,7 @@ def paint_chinese_opencv(im, chinese, pos, color):
 
 
 def ocr_task_consumer(ocr_queue, raw_subtitle_path, sub_area, options, progress_queue):
-    """
-    消费者： 消费ocr_queue，将ocr队列中的数据取出，进行ocr识别，写入字幕文件中
-    :param ocr_queue (current_frame_no当前帧帧号, frame 视频帧, dt_box检测框, rec_res识别结果)
-    :param raw_subtitle_path
-    :param sub_area
-    :param options
-    """
+    """Write OCR results using coordinates in the original video frame."""
     data = {'i': 1}
     # 初始化文本识别对象
     text_recogniser = OcrRecogniser(options.HARDWARD_ACCELERATOR)
@@ -150,10 +143,10 @@ def ocr_task_consumer(ocr_queue, raw_subtitle_path, sub_area, options, progress_
     for task in iter(ocr_queue.get, None):
         if isinstance(task, Exception):
             raise task
-        frame_no, frame, dt_box, rec_res, default_subtitle_area = task
+        frame_no, frame, dt_box, rec_res, origin, debug_frame = task
         data['i'] = frame_no
         extract_subtitles(data, text_recogniser, frame, raw_subtitles, sub_area, options,
-                          dt_box, rec_res, ocr_loss_debug_path, default_subtitle_area)
+                          dt_box, rec_res, ocr_loss_debug_path, origin, debug_frame)
         processed_count += 1
         progress_queue.put((frame_no, processed_count))
     with open(raw_subtitle_path, mode='w', encoding='utf-8') as raw_subtitle_file:
@@ -161,22 +154,12 @@ def ocr_task_consumer(ocr_queue, raw_subtitle_path, sub_area, options, progress_
     progress_queue.put((-1, processed_count))
 
 
-def ocr_task_producer(ocr_queue, task_queue, progress_queue, video_path, raw_subtitle_path):
-    """
-    生产者：负责生产用于OCR识别的数据，将需要进行ocr识别的数据加入ocr_queue中
-    :param ocr_queue (current_frame_no当前帧帧号, frame 视频帧, dt_box检测框, rec_res识别结果)
-    :param task_queue (total_frame_count总帧数, current_frame_no当前帧帧号, dt_box检测框, rec_res识别结果, subtitle_area字幕区域)
-    :param progress_queue
-    :param video_path
-    :param raw_subtitle_path
-    """
+def ocr_task_producer(ocr_queue, task_queue, progress_queue, video_path, sub_area, options):
+    """Decode and crop only the frames that OCR or diagnostics still need."""
     cap = None
     tbar = None
     frame_count = 0
     try:
-        cap = cv2.VideoCapture(video_path)
-        if not cap.isOpened():
-            raise RuntimeError(f"Could not open video for OCR: {video_path}")
         while True:
             # 从任务队列中提取任务信息
             total_frame_count, current_frame_no, dt_box, rec_res, total_ms, default_subtitle_area = task_queue.get(block=True)
@@ -190,15 +173,28 @@ def ocr_task_producer(ocr_queue, task_queue, progress_queue, video_path, raw_sub
                 ocr_queue.put(None)
                 break
             tbar.update(round(current_frame_no - tbar.n))
-            # 设置当前视频帧
-            # 如果total_ms不为空，则使用了VSF提取字幕
-            seek_video_frame(cap, current_frame_no, total_ms)
-            # 读取视频帧
-            ret, frame = cap.read()
-            if not ret:
-                raise RuntimeError(f"Could not read video frame {current_frame_no}")
+            needs_prediction = dt_box is None or rec_res is None
+            image = None
+            origin = (0, 0)
+            debug_frame = None
+            if needs_prediction or options.DEBUG_OCR_LOSS:
+                if cap is None:
+                    cap = cv2.VideoCapture(video_path)
+                    if not cap.isOpened():
+                        raise RuntimeError(f"Could not open video for OCR: {video_path}")
+                seek_video_frame(cap, current_frame_no, total_ms)
+                ret, frame = cap.read()
+                if not ret:
+                    raise RuntimeError(f"Could not read video frame {current_frame_no}")
+                if needs_prediction:
+                    # Preserve context across a manual selection's edges for overflow checks.
+                    default_area = default_subtitle_area if sub_area is None else None
+                    image, origin = prepare_ocr_frame(frame, default_area)
+                if options.DEBUG_OCR_LOSS:
+                    debug_frame = frame
+                del frame
             frame_count += 1
-            ocr_queue.put((current_frame_no, frame, dt_box, rec_res, default_subtitle_area))
+            ocr_queue.put((current_frame_no, image, dt_box, rec_res, origin, debug_frame))
     except Exception as error:
         ocr_queue.put(error)
     finally:
@@ -222,7 +218,7 @@ def subtitle_extract_handler(task_queue, progress_queue, video_path, raw_subtitl
     ocr_queue = queue.Queue(20)
     # 创建一个OCR事件生产者线程
     ocr_event_producer_thread = Thread(target=ocr_task_producer,
-                                       args=(ocr_queue, task_queue, progress_queue, video_path, raw_subtitle_path,),
+                                       args=(ocr_queue, task_queue, progress_queue, video_path, sub_area, options),
                                        daemon=True)
     ocr_event_producer_thread.start()
     try:
@@ -260,26 +256,13 @@ def async_start(video_path, raw_subtitle_path, sub_area, options):
     return p, task_queue, progress_queue
 
 
-def frame_preprocess(subtitle_area, frame):
-    """
-    将视频帧进行裁剪
-    """
-    # 对于分辨率大于1920*1080的视频，将其视频帧进行等比缩放至1280*720进行识别
-    # paddlepaddle会将图像压缩为640*640
-    # if self.frame_width > 1280:
-    #     scale_rate = round(float(1280 / self.frame_width), 2)
-    #     frames = cv2.resize(frames, None, fx=scale_rate, fy=scale_rate, interpolation=cv2.INTER_AREA)
-    # 如果字幕出现的区域在下部分
-    if subtitle_area == SubtitleArea.LOWER_PART:
-        cropped = int(frame.shape[0] // 2)
-        # 将视频帧切割为下半部分
-        frame = frame[cropped:]
-    # 如果字幕出现的区域在上半部分
-    elif subtitle_area == SubtitleArea.UPPER_PART:
-        cropped = int(frame.shape[0] // 2)
-        # 将视频帧切割为下半部分
-        frame = frame[:cropped]
-    return frame
+def prepare_ocr_frame(frame, default_area):
+    middle = frame.shape[0] // 2
+    if default_area == SubtitleArea.LOWER_PART:
+        return frame[middle:].copy(), (0, middle)
+    if default_area == SubtitleArea.UPPER_PART:
+        return frame[:middle].copy(), (0, 0)
+    return frame, (0, 0)
 
 
 if __name__ == "__main__":

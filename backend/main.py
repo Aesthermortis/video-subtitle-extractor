@@ -19,7 +19,7 @@ from threading import Thread
 
 import cv2
 from Levenshtein import ratio
-from numpy import average, dot, linalg
+from numpy import array_equal, average, dot, linalg
 from PIL import Image
 from tqdm import tqdm
 
@@ -286,163 +286,87 @@ class SubtitleExtractor:
             current_frame_no = current_frame_no + frame_interval - 1
 
     def extract_frame_by_det(self):
-        """
-        通过检测字幕区域位置提取字幕帧
-        """
-
-        # 当前视频帧的帧号
-        current_frame_no = 0
-        frame_lru_list = []
-        frame_lru_list_max_size = 2
-        ocr_args_list = []
-        compare_ocr_result_cache = {}
-        tbar = tqdm(
-            total=int(self.frame_count), unit="f", position=0, file=sys.__stdout__
-        )
-        first_flag = True
-        is_finding_start_frame_no = False
-        is_finding_end_frame_no = False
-        start_frame_no = 0
-        start_end_frame_no = []
-        start_frame = None
-        sub_detector = SubtitleDetect()
+        subtitle_detector = SubtitleDetect()
         if self.ocr is None:
             self.ocr = OcrRecogniser(self.hardware_accelerator)
-        while self.video_cap.isOpened():
-            ret, frame = self.video_cap.read()
-            # 如果读取视频帧失败（视频读到最后一帧）
-            if not ret:
-                break
-            # 读取视频帧成功
-            current_frame_no += 1
-            tbar.update(1)
-            dt_boxes, elapse = sub_detector.detect_subtitle(frame)
-            has_subtitle = False
-            sub_area = self.sub_area
-            if sub_area is not None:
-                coordinate_list = get_coordinates(dt_boxes.tolist())
-                if coordinate_list:
-                    for coordinate in coordinate_list:
-                        xmin, xmax, ymin, ymax = coordinate
+        area = self.sub_area
+        similarity = config.thresholdTextSimilarity.value / 100.0
+        default_area = config.subtitleArea.value
+        strict_region = not (
+            config.subtitleAreaDeviationRate.value or config.debugOcrLoss.value
+        )
+        current_frame_no = 0
+        last_progress = -1
+        start_frame_no = None
+        start_text = ""
+        previous_result = (0, [], [])
+        previous_frame = None
+        polygons = []
+        boxes, recognition, text = [], [], ""
+
+        def enqueue(frame_no, boxes, recognition):
+            self.subtitle_ocr_task_queue.put(
+                (self.frame_count, frame_no, boxes, recognition, None, default_area)
+            )
+
+        with tqdm(
+            total=int(self.frame_count), unit="f", position=0, file=sys.__stdout__
+        ) as progress:
+            while self.video_cap.isOpened():
+                ok, frame = self.video_cap.read()
+                if not ok:
+                    break
+                current_frame_no += 1
+                progress.update(1)
+                # The detector uses the whole frame. Reuse only identical inputs.
+                if previous_frame is None or not array_equal(previous_frame, frame):
+                    detected, _ = subtitle_detector.detect_subtitle(frame)
+                    polygons = detected.tolist()
+                    if area is not None:
+                        inside = [
+                            polygon
+                            for polygon, (xmin, xmax, ymin, ymax) in zip(
+                                polygons, get_coordinates(polygons), strict=True
+                            )
+                            if area.xmin <= xmin
+                            and xmax <= area.xmax
+                            and area.ymin <= ymin
+                            and ymax <= area.ymax
+                        ]
+                        if strict_region or not inside:
+                            polygons = inside
+                    if polygons:
+                        boxes, recognition = self.ocr.recognize_regions(frame, polygons)
+                        text = "".join(self.__get_area_text((boxes, recognition)))
+                    previous_frame = frame
+
+                if polygons:
+                    if start_frame_no is None or ratio(start_text, text) <= similarity:
                         if (
-                            sub_area.xmin <= xmin
-                            and xmax <= sub_area.xmax
-                            and sub_area.ymin <= ymin
-                            and ymax <= sub_area.ymax
+                            start_frame_no is not None
+                            and previous_result[0] > start_frame_no
                         ):
-                            has_subtitle = True
-                            # 检测到字幕时，如果列表为空，则为字幕头
-                            if first_flag:
-                                is_finding_start_frame_no = True
-                                first_flag = False
-                            break
-            else:
-                has_subtitle = len(dt_boxes) > 0
-            # 检测到包含字幕帧的起始帧号与结束帧号
-            if has_subtitle:
-                # 判断是字幕头还是尾
-                if is_finding_start_frame_no:
-                    start_frame_no = current_frame_no
-                    dt_box, rec_res = self.ocr.predict(frame)
-                    area_text1 = "".join(self.__get_area_text((dt_box, rec_res)))
-                    if start_frame_no not in compare_ocr_result_cache:
-                        compare_ocr_result_cache[current_frame_no] = {
-                            "text": area_text1,
-                            "dt_box": dt_box,
-                            "rec_res": rec_res,
-                        }
-                        frame_lru_list.append((frame, current_frame_no))
-                        ocr_args_list.append((self.frame_count, current_frame_no))
-                        # 缓存头帧
-                        start_frame = frame
-                    # 开始找尾
-                    is_finding_start_frame_no = False
-                    is_finding_end_frame_no = True
-                # 如果在找结束帧的时候
-                if is_finding_end_frame_no and current_frame_no != start_frame_no:
-                    # 判断该帧与头帧ocr内容是否一致,若不一致则找到尾，尾巴为前一帧
-                    if not self._compare_ocr_result(
-                        compare_ocr_result_cache,
-                        None,
-                        start_frame_no,
-                        frame,
-                        current_frame_no,
-                    ):
-                        end_frame_no = current_frame_no - 1
-                        frame_lru_list.append((start_frame, end_frame_no))
-                        if end_frame_no > start_frame_no:
-                            ocr_args_list.append((self.frame_count, end_frame_no))
-                        start_end_frame_no.append((start_frame_no, end_frame_no))
-                        start_frame_no = current_frame_no
-                        start_frame = frame
-                        ocr_args_list.append((self.frame_count, start_frame_no))
+                            enqueue(*previous_result)
+                        start_frame_no, start_text = current_frame_no, text
+                        enqueue(current_frame_no, boxes, recognition)
+                    previous_result = (current_frame_no, boxes, recognition)
+                elif start_frame_no is not None:
+                    if previous_result[0] > start_frame_no:
+                        enqueue(*previous_result)
+                    start_frame_no = None
 
-            else:
-                # 如果检测到字幕头后有没有字幕，则找到结尾，尾巴为前一帧
-                if is_finding_end_frame_no:
-                    end_frame_no = current_frame_no - 1
-                    is_finding_end_frame_no = False
-                    is_finding_start_frame_no = True
-                    frame_lru_list.append((start_frame, end_frame_no))
-                    if end_frame_no > start_frame_no:
-                        ocr_args_list.append((self.frame_count, end_frame_no))
-                    start_end_frame_no.append((start_frame_no, end_frame_no))
+                frame_progress = min(100, current_frame_no * 100 // self.frame_count)
+                if frame_progress != last_progress:
+                    self.update_progress(frame_extract=frame_progress)
+                    last_progress = frame_progress
 
-            while len(frame_lru_list) > frame_lru_list_max_size:
-                frame_lru_list.pop(0)
-
-            # if len(start_end_frame_no) > 0:
-            # self.append_output(start_end_frame_no)
-
-            while len(ocr_args_list) > 1:
-                total_frame_count, ocr_info_frame_no = ocr_args_list.pop(0)
-                if ocr_info_frame_no in compare_ocr_result_cache:
-                    predict_result = compare_ocr_result_cache[ocr_info_frame_no]
-                    dt_box, rec_res = (
-                        predict_result["dt_box"],
-                        predict_result["rec_res"],
-                    )
-                else:
-                    dt_box, rec_res = None, None
-                # subtitle_ocr_task_queue: (total_frame_count总帧数, current_frame_no当前帧, dt_box检测框, rec_res识别结果, 当前帧时间， subtitle_area字幕区域)
-                task = (
-                    total_frame_count,
-                    ocr_info_frame_no,
-                    dt_box,
-                    rec_res,
-                    None,
-                    config.subtitleArea.value,
-                )
-                # 添加任务
-                self.subtitle_ocr_task_queue.put(task)
-                self.update_progress(
-                    frame_extract=(current_frame_no / self.frame_count) * 100
-                )
-
-        tbar.close()
         if current_frame_no < self.frame_count:
             raise RuntimeError(
                 f"Video decoding stopped at frame {current_frame_no} of {self.frame_count}."
             )
-        if is_finding_end_frame_no and current_frame_no > start_frame_no:
-            ocr_args_list.append((self.frame_count, current_frame_no))
-        while len(ocr_args_list) > 0:
-            total_frame_count, ocr_info_frame_no = ocr_args_list.pop(0)
-            if ocr_info_frame_no in compare_ocr_result_cache:
-                predict_result = compare_ocr_result_cache[ocr_info_frame_no]
-                dt_box, rec_res = predict_result["dt_box"], predict_result["rec_res"]
-            else:
-                dt_box, rec_res = None, None
-            task = (
-                total_frame_count,
-                ocr_info_frame_no,
-                dt_box,
-                rec_res,
-                None,
-                config.subtitleArea.value,
-            )
-            # 添加任务
-            self.subtitle_ocr_task_queue.put(task)
+        if start_frame_no is not None and previous_result[0] > start_frame_no:
+            enqueue(*previous_result)
+
     def extract_frame_by_vsf(self):
         """
         通过调用videoSubFinder获取字幕帧
@@ -1141,44 +1065,6 @@ class SubtitleExtractor:
                 ):
                     area_text.append(content[0])
         return area_text
-
-    def _compare_ocr_result(self, result_cache, img1, img1_no, img2, img2_no):
-        """
-        比较两张图片预测出的字幕区域文本是否相同
-        """
-        if self.ocr is None:
-            self.ocr = OcrRecogniser(self.hardware_accelerator)
-        if img1_no in result_cache:
-            area_text1 = result_cache[img1_no]["text"]
-        else:
-            dt_box, rec_res = self.ocr.predict(img1)
-            area_text1 = "".join(self.__get_area_text((dt_box, rec_res)))
-            result_cache[img1_no] = {
-                "text": area_text1,
-                "dt_box": dt_box,
-                "rec_res": rec_res,
-            }
-
-        if img2_no in result_cache:
-            area_text2 = result_cache[img2_no]["text"]
-        else:
-            dt_box, rec_res = self.ocr.predict(img2)
-            area_text2 = "".join(self.__get_area_text((dt_box, rec_res)))
-            result_cache[img2_no] = {
-                "text": area_text2,
-                "dt_box": dt_box,
-                "rec_res": rec_res,
-            }
-        delete_no_list = []
-        for no in result_cache:
-            if no < min(img1_no, img2_no) - 10:
-                delete_no_list.append(no)
-        for no in delete_no_list:
-            del result_cache[no]
-        if ratio(area_text1, area_text2) > config.thresholdTextSimilarity.value / 100.0:
-            return True
-        else:
-            return False
 
     @staticmethod
     def __is_coordinate_similar(coordinate1, coordinate2):

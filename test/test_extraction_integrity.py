@@ -5,6 +5,8 @@ from pathlib import Path
 from queue import Queue
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 
 class ExtractionIntegrityTests(unittest.TestCase):
     @classmethod
@@ -226,6 +228,66 @@ class ExtractionIntegrityTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "sampled video frame 1"):
             self.extractor.extract_frame_by_fps()
 
+    def test_accurate_reuses_detection_and_queues_original_segment_boundaries(self):
+        area = self.main.SubtitleArea(0, 100, 0, 100)
+        detections = np.array([[(15, 20), (40, 20), (40, 32), (15, 32)]])
+        first = np.full((120, 120, 3), 1, dtype=np.uint8)
+        motion = first.copy()
+        motion[110, 110] = 9
+        different = first.copy()
+        different[40, 40] = 2
+        short = np.full_like(first, 3)
+        blank = np.zeros_like(first)
+        frames = (
+            first,
+            first.copy(),
+            motion,
+            different,
+            different.copy(),
+            blank,
+            short,
+            blank,
+        )
+        texts = {1: "今晚回家", 2: "今晚回乡", 3: "请等一下"}
+
+        def detect(frame):
+            return (detections if frame[0, 0, 0] else np.array([])), 0
+
+        def recognize(frame, polygons):
+            return polygons, [(texts[frame[40, 40, 0]], 0.99)]
+
+        capture, _ = self.valid_capture()
+        capture.read.side_effect = [(True, frame) for frame in frames] + [(False, None)]
+        self.extractor.video_cap = capture
+        self.extractor.sub_area = area
+        self.extractor.frame_count = len(frames)
+        self.set_setting(self.main.config.thresholdTextSimilarity, 80)
+        self.extractor.subtitle_ocr_task_queue = Queue()
+        self.extractor.ocr = Mock()
+        self.extractor.ocr.recognize_regions.side_effect = recognize
+        with patch.object(self.main, "SubtitleDetect") as detector:
+            detector.return_value.detect_subtitle.side_effect = detect
+            self.extractor.extract_frame_by_det()
+
+        self.assertEqual(detector.return_value.detect_subtitle.call_count, 6)
+        self.assertEqual(self.extractor.ocr.recognize_regions.call_count, 4)
+        queued = self.extractor.subtitle_ocr_task_queue
+        observed = []
+        while not queued.empty():
+            _, frame_no, _, recognition, _, _ = queued.get_nowait()
+            observed.append((frame_no, recognition[0][0]))
+        self.assertEqual(
+            observed,
+            [
+                (1, "今晚回家"),
+                (3, "今晚回家"),
+                (4, "今晚回乡"),
+                (5, "今晚回乡"),
+                (7, "请等一下"),
+            ],
+        )
+        self.extractor.ocr.predict.assert_not_called()
+
     def test_ocr_producer_propagates_a_failed_seek(self):
         from backend.tools import subtitle_ocr
 
@@ -237,11 +299,139 @@ class ExtractionIntegrityTests(unittest.TestCase):
         ocr_queue = Queue()
         with patch.object(subtitle_ocr.cv2, "VideoCapture", return_value=capture):
             subtitle_ocr.ocr_task_producer(
-                ocr_queue, task_queue, Queue(), "video", None
+                ocr_queue,
+                task_queue,
+                Queue(),
+                "video",
+                None,
+                Mock(DEBUG_OCR_LOSS=False, SUB_AREA_DEVIATION_RATE=0),
             )
         self.assertRegex(str(ocr_queue.get_nowait()), "Could not seek to video frame 2")
         capture.read.assert_not_called()
         capture.release.assert_called_once()
+
+    def test_ocr_producer_transfers_detached_crop_with_original_coordinates(self):
+        from backend.tools import subtitle_ocr
+        from backend.tools.constant import SubtitleArea
+
+        capture, _ = self.valid_capture()
+        frame = np.ones((120, 180, 3), dtype=np.uint8)
+        capture.read.return_value = (True, frame)
+        options = Mock(
+            DEBUG_OCR_LOSS=False,
+            SUB_AREA_DEVIATION_RATE=0,
+            REC_CHAR_TYPE="ch",
+            DROP_SCORE=0.75,
+        )
+        tasks = Queue()
+        tasks.put((3, 2, None, None, None, SubtitleArea.LOWER_PART))
+        tasks.put((3, -1, None, None, None, None))
+        images = Queue()
+        with patch.object(subtitle_ocr.cv2, "VideoCapture", return_value=capture):
+            subtitle_ocr.ocr_task_producer(
+                images, tasks, Queue(), "video", None, options
+            )
+        frame_no, crop, _, _, origin, debug_frame = images.get_nowait()
+
+        self.assertEqual(crop.shape, (60, 180, 3))
+        self.assertFalse(np.shares_memory(crop, frame))
+        self.assertEqual(origin, (0, 60))
+        self.assertIsNone(debug_frame)
+        recognizer = Mock()
+        recognizer.predict.return_value = (
+            [[(5, 6), (15, 6), (15, 16), (5, 16)]],
+            [("subtitle", 0.96)],
+        )
+        raw = []
+        subtitle_ocr.extract_subtitles(
+            {"i": frame_no},
+            recognizer,
+            crop,
+            raw,
+            None,
+            options,
+            None,
+            None,
+            None,
+            origin,
+            debug_frame,
+        )
+        self.assertEqual(raw, ["00000002\t(5, 15, 66, 76)\tsubtitle\n"])
+
+    def test_manual_selection_rejects_text_crossing_its_edge(self):
+        from backend.tools import subtitle_ocr
+
+        frame = np.ones((120, 180, 3), dtype=np.uint8)
+        capture, _ = self.valid_capture()
+        capture.read.return_value = (True, frame)
+        area = self.main.SubtitleArea(40, 100, 30, 150)
+        options = Mock(
+            DEBUG_OCR_LOSS=False,
+            SUB_AREA_DEVIATION_RATE=0,
+            REC_CHAR_TYPE="ch",
+            DROP_SCORE=0.75,
+        )
+        tasks, images = Queue(), Queue()
+        tasks.put((3, 2, None, None, None, None))
+        tasks.put((3, -1, None, None, None, None))
+        with patch.object(subtitle_ocr.cv2, "VideoCapture", return_value=capture):
+            subtitle_ocr.ocr_task_producer(
+                images, tasks, Queue(), "video", area, options
+            )
+        frame_no, image, _, _, origin, debug_frame = images.get_nowait()
+
+        def recognize(input_image):
+            if input_image.shape == frame.shape:
+                return (
+                    [
+                        [(10, 48), (86, 48), (86, 59), (10, 59)],
+                        [(95, 48), (152, 48), (152, 59), (95, 59)],
+                        [(50, 35), (88, 35), (88, 47), (50, 47)],
+                        [(50, 92), (88, 92), (88, 108), (50, 108)],
+                        [(30, 67), (88, 67), (88, 78), (30, 78)],
+                    ],
+                    [
+                        ("我们必须活下去", 0.99),
+                        ("right", 0.99),
+                        ("top", 0.99),
+                        ("bottom", 0.99),
+                        ("完整", 0.98),
+                    ],
+                )
+            return [[(1, 8), (56, 8), (56, 19), (1, 19)]], [("们必须活下", 0.99)]
+
+        raw = []
+        subtitle_ocr.extract_subtitles(
+            {"i": frame_no},
+            Mock(predict=recognize),
+            image,
+            raw,
+            area,
+            options,
+            None,
+            None,
+            None,
+            origin,
+            debug_frame,
+        )
+        self.assertEqual(raw, ["00000002\t(30, 88, 67, 78)\t完整\n"])
+
+    def test_ocr_producer_reuses_cached_results_without_decoding_images(self):
+        from backend.tools import subtitle_ocr
+
+        tasks = Queue()
+        tasks.put((3, 2, [], [], None, None))
+        tasks.put((3, -1, None, None, None, None))
+        images = Queue()
+        options = Mock(DEBUG_OCR_LOSS=False, SUB_AREA_DEVIATION_RATE=0)
+        with patch.object(subtitle_ocr.cv2, "VideoCapture") as capture:
+            subtitle_ocr.ocr_task_producer(
+                images, tasks, Queue(), "video", None, options
+            )
+
+        capture.assert_not_called()
+        self.assertEqual(images.get_nowait(), (2, None, [], [], (0, 0), None))
+        self.assertIsNone(images.get_nowait())
 
     def test_vsf_timings_without_recognized_text_are_not_published(self):
         self.extractor.use_vsf = True
