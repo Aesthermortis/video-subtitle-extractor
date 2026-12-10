@@ -697,7 +697,7 @@ class ExtractionIntegrityTests(unittest.TestCase):
         from ui.home_interface import HomeInterface, TaskStatus
 
         interface = Mock()
-        interface.running_process.exitcode = 0
+        interface.remote_call.exit_code = 0
         interface.remote_call.dispatch_pending.return_value = True
         interface.remote_call.output_path = None
         task = interface.task_list_component.get_task.return_value
@@ -707,3 +707,24 @@ class ExtractionIntegrityTests(unittest.TestCase):
 
         interface.on_task_error.assert_called_once()
         interface.task_list_component.update_task_status.assert_not_called()
+
+    def test_remote_cancel_stops_and_releases_the_worker_tree(self):
+        from backend.tools import subtitle_extractor_remote_call as rpc
+
+        with (
+            patch.object(rpc.multiprocessing, "Queue"),
+            patch.object(rpc.multiprocessing, "Process") as process_factory,
+            patch.object(rpc.ProcessManager, "instance") as manager_factory,
+        ):
+            manager = manager_factory.return_value
+            process = process_factory.return_value
+            process.pid = 42
+            process.is_alive.side_effect = [True, False, False, False]
+            call = rpc.SubtitleExtractorRemoteCall()
+            call.start("episode.mp4", output_path=self.destination)
+            call.cancel()
+            call.close()
+
+        manager.terminate_by_pid.assert_called_once_with(42)
+        manager.remove_process.assert_called_once_with(42)
+        process.close.assert_called_once()

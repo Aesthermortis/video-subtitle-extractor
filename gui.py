@@ -100,7 +100,8 @@ class SubtitleExtractorGUI(FluentWindow):
         # 断开信号连接
         # self.themeListener.terminate()
         # self.themeListener.deleteLater()
-        ProcessManager().instance().terminate_all()
+        self.homeInterface.release_extractor()
+        ProcessManager.instance().terminate_all()
         super().closeEvent(event)
 
     def _onThemeChangedFinished(self):

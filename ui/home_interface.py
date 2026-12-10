@@ -1,4 +1,3 @@
-import multiprocessing
 import traceback
 
 import cv2
@@ -9,7 +8,6 @@ from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import CardWidget, FluentIcon, PlainTextEdit, PushButton
 
 from backend.config import config, tr
-from backend.tools.process_manager import ProcessManager
 from backend.tools.subtitle_extractor_remote_call import SubtitleExtractorRemoteCall
 from backend.tools.video_capture import read_video_metadata
 from ui.component.task_list_component import TaskListComponent, TaskOptions, TaskStatus
@@ -33,8 +31,6 @@ class HomeInterface(QWidget):
         # 添加自动滚动控制标志
         self.auto_scroll = True
         self.running_task = False
-        self.running_process = None
-        self.child_process_ids = set()
         self.remote_call = None
         self.process_timer = QTimer(self)
         self.process_timer.setInterval(50)
@@ -308,12 +304,13 @@ class HomeInterface(QWidget):
         return padded
 
     def stop_button_clicked(self):
+        if self.remote_call is not None:
+            try:
+                self.remote_call.cancel()
+            except RuntimeError as error:
+                self.append_output(str(error))
+                return
         self.process_timer.stop()
-        manager = ProcessManager.instance()
-        for pid in self.child_process_ids:
-            manager.terminate_by_pid(pid)
-        if self.running_process is not None:
-            manager.terminate_by_process(self.running_process)
         self.task_list_component.update_task_status(
             self.current_processing_task_index, TaskStatus.PENDING
         )
@@ -349,14 +346,12 @@ class HomeInterface(QWidget):
                 self.video_display_component.save_selections_to_config()
                 self.task_list_component.update_task_progress(index, 0)
                 self.task_list_component.update_task_status(index, TaskStatus.PROCESSING)
-                options = task.options.copy()
                 areas = self.video_display_component.preview_coordinates_to_video_coordinates(
                     subtitle_areas
                 )
-                options[TaskOptions.SUB_AREAS.value] = areas[0] if areas else None
                 task.output_path = None
                 self.run_subtitle_extractor_process(
-                    task.path, task.output_path, options
+                    task.path, task.output_path, areas[0] if areas else None
                 )
                 return
             except Exception as error:
@@ -365,87 +360,25 @@ class HomeInterface(QWidget):
                 self.release_extractor()
         self.processing_finished()
 
-    @staticmethod
-    def extractor_process(
-        queue, video_path, output_path, options, extraction_options, messages
-    ):
-        """
-        在子进程中执行字幕提取的函数
-
-        Args:
-            video_path: 视频文件路径
-            output_path: 输出文件路径
-            options: 选项
-        """
-        published_path = None
-        try:
-            from backend.main import SubtitleExtractor
-
-            sr = SubtitleExtractor(
-                video_path, options=extraction_options, messages=messages
-            )
-            sr.subtitle_output_path = output_path
-            for key in options:
-                setattr(sr, key, options[key])
-            sr.add_progress_listener(
-                lambda progress_ocr, progress_frame_extract, progress_total, isFinished, progress_post=0: (
-                    SubtitleExtractorRemoteCall.remote_call_update_progress(
-                        queue,
-                        progress_ocr,
-                        progress_frame_extract,
-                        progress_total,
-                        isFinished,
-                        progress_post,
-                    )
-                )
-            )
-            sr.append_output = lambda *args: (
-                SubtitleExtractorRemoteCall.remote_call_append_log(queue, args)
-            )
-            sr.manage_process = lambda pid: (
-                SubtitleExtractorRemoteCall.remote_call_manage_process(queue, pid)
-            )
-            sr.run()
-            published_path = sr.subtitle_output_path
-        except Exception as error:
-            SubtitleExtractorRemoteCall.remote_call_catch_error(queue, str(error))
-            raise
-        finally:
-            SubtitleExtractorRemoteCall.remote_call_finish(queue, published_path)
-            ProcessManager.instance().terminate_all()
-
-    def run_subtitle_extractor_process(self, video_path, output_path, options):
+    def run_subtitle_extractor_process(self, video_path, output_path, sub_area):
         self.remote_call = SubtitleExtractorRemoteCall()
         self.remote_call.register_update_progress_callback(self.update_progress)
         self.remote_call.register_log_callback(lambda args: self.append_output(*args))
-        self.remote_call.register_manage_process_callback(self.track_child_process)
         self.remote_call.register_error_callback(self.on_task_error)
-        process = multiprocessing.Process(
-            target=HomeInterface.extractor_process,
-            args=(
-                self.remote_call.queue,
-                video_path,
-                output_path,
-                options,
-                config.extraction_options(),
-                tr["Main"],
-            ),
+        self.remote_call.start(
+            video_path,
+            output_path=output_path,
+            sub_area=sub_area,
+            options=config.extraction_options(),
+            messages=tr["Main"],
         )
-        process.start()
-        self.running_process = process
-        ProcessManager.instance().add_process(process, name=process.pid)
         self.process_timer.start()
 
-    def track_child_process(self, pid):
-        ProcessManager.instance().add_pid(pid, name=pid)
-        self.child_process_ids.add(pid)
-
     def poll_extractor(self):
-        process = self.running_process
         remote_call = self.remote_call
-        if process is None or remote_call is None:
+        if remote_call is None:
             return
-        exit_code = process.exitcode
+        exit_code = remote_call.exit_code
         if not remote_call.dispatch_pending() or exit_code is None:
             return
 
@@ -466,16 +399,6 @@ class HomeInterface(QWidget):
         self.start_next_task()
 
     def release_extractor(self):
-        manager = ProcessManager.instance()
-        if self.running_process is not None:
-            process = self.running_process
-            manager.remove_process(process.pid)
-            process.join()
-            process.close()
-            self.running_process = None
-        for pid in self.child_process_ids:
-            manager.remove_process(pid)
-        self.child_process_ids.clear()
         if self.remote_call is not None:
             self.remote_call.close()
             self.remote_call = None
@@ -628,8 +551,7 @@ class HomeInterface(QWidget):
                 self.video_cap.release()
                 self.video_cap = None
 
-            # 确保所有子进程都已终止
-            ProcessManager.instance().terminate_all()
+            self.release_extractor()
         except Exception as e:
             print("Error during close window:", e)
         super().closeEvent(event)

@@ -4,7 +4,7 @@ from PySide6.QtWidgets import QWidget, QVBoxLayout
 from PySide6.QtCore import Qt, Signal, QRect, QRectF, QObject, QEvent
 from PySide6.QtGui import QAction, QShortcut, QCursor
 from PySide6 import QtCore, QtWidgets, QtGui 
-from qfluentwidgets import qconfig, CardWidget, HollowHandleStyle, RoundMenu
+from qfluentwidgets import CardWidget, HollowHandleStyle, RoundMenu
 
 from backend.config import config, tr
 from backend.bean.subtitle_area import SubtitleArea
@@ -803,7 +803,7 @@ class VideoDisplayComponent(QWidget):
         config.subtitleSelectionAreas.value = ";".join(areas_str_parts)
         if len(config.subtitleSelectionAreas.value) <= 0:
             config.subtitleSelectionAreas.value = config.subtitleSelectionAreas.defaultValue
-        qconfig.save()
+        config.save()
     
     def get_selection_rects(self):
         """获取所有选区"""

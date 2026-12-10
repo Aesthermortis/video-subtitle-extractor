@@ -13,8 +13,21 @@ import paddle
 import pysrt
 from PIL import Image, ImageDraw, ImageFont
 
+from backend.localization import load_translations
+from backend.preferences import save_preferences
+
 ROOT = Path(__file__).resolve().parents[1]
 SUBTITLES = ("今天我们开始测试", "字幕识别正常工作")
+BLOCK_GUI_IMPORTS = """
+import sys
+
+class RejectGuiImports:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split(".")[0] in {"PySide6", "qfluentwidgets", "ui"} or fullname == "backend.config":
+            raise AssertionError(f"Extraction imported {fullname}")
+
+sys.meta_path.insert(0, RejectGuiImports())
+"""
 
 
 def write_av1_fixture(path):
@@ -74,16 +87,9 @@ class ExtractionTests(unittest.TestCase):
         self.assertIs(ExtractorArea, SubtitleArea)
 
     def test_extractors_can_be_constructed_with_qt_imports_blocked(self):
-        source = """
-import sys
-
-class RejectGuiImports:
-    def find_spec(self, fullname, path=None, target=None):
-        if fullname.split(".")[0] in {"PySide6", "qfluentwidgets", "ui"} or fullname == "backend.config":
-            raise AssertionError(f"Extraction imported {fullname}")
-
-sys.meta_path.insert(0, RejectGuiImports())
-
+        source = (
+            BLOCK_GUI_IMPORTS
+            + """
 from backend.extraction_options import ExtractionOptions
 from backend.main import SubtitleExtractor
 
@@ -94,6 +100,7 @@ assert fast.model_config.DET_MODEL_NAME.endswith("small_det")
 assert accurate.model_config.DET_MODEL_NAME.endswith("medium_det")
 assert fast.confirm is None and accurate.confirm is None
 """
+        )
         result = subprocess.run(
             [sys.executable, "-B", "-c", source],
             check=False,
@@ -106,6 +113,42 @@ assert fast.confirm is None and accurate.confirm is None
             timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_cli_reads_preferences_and_reports_failure_with_qt_imports_blocked(self):
+        workspace = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        preferences = workspace / "config" / "config.json"
+        save_preferences({"Window": {"Interface": "es"}}, preferences)
+        source = (
+            BLOCK_GUI_IMPORTS
+            + """
+import runpy
+runpy.run_module("backend.main", run_name="__main__")
+"""
+        )
+        paths = [str(ROOT)]
+        if existing := os.environ.get("PYTHONPATH"):
+            paths.append(existing)
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", source],
+            check=False,
+            cwd=workspace,
+            env={
+                **os.environ,
+                "PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK": "True",
+                "PYTHONIOENCODING": "utf-8",
+                "PYTHONPATH": os.pathsep.join(paths),
+            },
+            input=f"{workspace / 'missing.mp4'}\n\n",
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Could not open video:", result.stderr)
+        self.assertIn(load_translations("es")["Main"]["InputVideo"], result.stdout)
+        self.assertFalse((workspace / "missing.srt").exists())
 
     @unittest.skipUnless(
         sys.platform == "win32" and os.environ.get("VSE_TEST_CUDA") == "1",

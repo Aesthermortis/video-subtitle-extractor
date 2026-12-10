@@ -1130,9 +1130,15 @@ class SubtitleExtractor:
 
 
 if __name__ == "__main__":
-    from backend.config import config, tr
+    from backend.preferences import (
+        extraction_options_from_preferences,
+        interface_language,
+        load_preferences,
+    )
 
     multiprocessing.set_start_method("spawn")
+    preferences = load_preferences()
+    tr = load_translations(interface_language(preferences))
     # 提示用户输入视频路径
     video_path = input(f"{tr['Main']['InputVideo']}").strip()
     # 提示用户输入字幕区域
@@ -1146,7 +1152,7 @@ if __name__ == "__main__":
     # 新建字幕提取对象
     se = SubtitleExtractor(
         video_path,
-        options=config.extraction_options(),
+        options=extraction_options_from_preferences(preferences),
         messages=tr["Main"],
         confirm=lambda prompt: input(prompt).strip() == "y",
     )
