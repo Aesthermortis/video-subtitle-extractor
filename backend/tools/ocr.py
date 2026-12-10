@@ -1,5 +1,5 @@
-from backend.config import *
 from paddleocr import PaddleOCR
+
 from backend.tools.paddle_model_config import PaddleModelConfig
 
 
@@ -28,18 +28,14 @@ class OcrRecogniser:
             return [], []
 
         res = results[0]
-        dt_polys = res.get("dt_polys", [])
+        rec_polys = res.get("rec_polys", [])
         rec_texts = res.get("rec_texts", [])
         rec_scores = res.get("rec_scores", [])
 
-        if len(dt_polys) == 0:
-            return [], []
-
-        # 将 dt_polys (numpy array, shape (N, points, 2)) 转换为旧的 dt_box 格式
-        # 旧格式: [[(x1,y1),(x2,y2),(x3,y3),(x4,y4)], ...]
-        dt_box = []
+        if len(rec_polys) != len(rec_texts) or len(rec_polys) != len(rec_scores):
+            raise RuntimeError("PaddleOCR returned mismatched recognition results.")
         coordinate_list = []
-        for poly in dt_polys:
+        for poly in rec_polys:
             points = [(int(p[0]), int(p[1])) for p in poly]
             # 取 AABB 用于排序
             xs = [p[0] for p in points]
@@ -47,7 +43,6 @@ class OcrRecogniser:
             xmin, xmax = min(xs), max(xs)
             ymin, ymax = min(ys), max(ys)
             coordinate_list.append([xmin, xmax, ymin, ymax])
-            dt_box.append(points)
 
         # 将 rec_texts + rec_scores 转换为旧的 rec_res 格式
         rec_res = [(text, float(score)) for text, score in zip(rec_texts, rec_scores)]
@@ -65,13 +60,13 @@ class OcrRecogniser:
                 if abs(j - self.y_round(i[2])) <= 10:
                     i[2] = j
 
-        to_rank_res = list(zip(coordinate_list, rec_res, dt_box))
+        to_rank_res = zip(coordinate_list, rec_res)
         # 用sorted替代冒泡排序：先按ymin，再按xmin
         ranked_res = sorted(to_rank_res, key=lambda x: (x[0][2], x[0][0]))
         # 重建 dt_box 和 rec_res（排序后）
         sorted_dt_box = []
         sorted_rec_res = []
-        for coord, rec, box in ranked_res:
+        for coord, rec in ranked_res:
             # 将 coordinate 转换回 4 点格式
             xmin, xmax, ymin, ymax = coord
             sorted_dt_box.append(
@@ -82,30 +77,19 @@ class OcrRecogniser:
         return sorted_dt_box, sorted_rec_res
 
     def init_model(self):
-        model_config = PaddleModelConfig(self.hardware_accelerator)
-
-        # PaddleOCR 3.x 使用 device 参数替代 use_gpu
-        if self.hardware_accelerator.has_cuda():
-            device = "gpu:0"
-        else:
-            device = "cpu"
-
-        kwargs = dict(
+        model_config = PaddleModelConfig()
+        return PaddleOCR(
+            text_detection_model_name=model_config.DET_MODEL_NAME,
             text_detection_model_dir=model_config.DET_MODEL_PATH,
+            text_recognition_model_name=model_config.REC_MODEL_NAME,
             text_recognition_model_dir=model_config.REC_MODEL_PATH,
             use_doc_orientation_classify=False,
             use_doc_unwarping=False,
             use_textline_orientation=False,
             text_rec_score_thresh=0,
-            device=device,
+            device=self.hardware_accelerator.paddle_device,
             enable_mkldnn=False,
         )
-        if model_config.DET_MODEL_NAME:
-            kwargs["text_detection_model_name"] = model_config.DET_MODEL_NAME
-        if model_config.REC_MODEL_NAME:
-            kwargs["text_recognition_model_name"] = model_config.REC_MODEL_NAME
-
-        return PaddleOCR(**kwargs)
 
 
 def get_coordinates(dt_box):

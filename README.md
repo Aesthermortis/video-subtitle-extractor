@@ -113,6 +113,8 @@ uv run --locked --group cuda python -c "import paddle; paddle.set_device('gpu:0'
 
 源码环境由 `pyproject.toml` 和 `uv.lock` 定义。现有的 `requirements*.txt` 用于旧版打包流程。uv 的 DirectML 组使用 ONNX Runtime 1.20.1 的 Python 3.13 wheel。旧版 Paddle2ONNX 1.3.1 没有 Python 3.13 wheel，当前提取器也不调用它。
 
+源码环境使用 PaddleOCR 3.8 和仓库自带的 [PP-OCRv6 推理模型](https://www.paddleocr.ai/latest/version3.x/pipeline_usage/OCR.html)。快速模式使用 small 模型，其中繁体中文使用 medium 识别模型。自动和精准模式使用 medium 模型。对于 PP-OCRv6 未覆盖的语言，继续使用仓库中已有的对应 PP-OCRv5 识别模型。使用旧版 PaddleOCR 的构建会继续使用 PP-OCRv5 模型。
+
 ### 开发检查
 
 默认开发组在 `.venv` 中安装 Ruff 和 ty。

@@ -1,12 +1,8 @@
-
-from backend.tools.paddle_model_config import PaddleModelConfig
-from backend.tools.hardware_accelerator import HardwareAccelerator
 import numpy as np
+from paddleocr import TextDetection
 
-try:
-    from paddleocr import TextDetection
-except ImportError:
-    TextDetection = None
+from backend.tools.hardware_accelerator import HardwareAccelerator
+from backend.tools.paddle_model_config import PaddleModelConfig
 
 
 class SubtitleDetect:
@@ -16,16 +12,13 @@ class SubtitleDetect:
 
     def __init__(self):
         hardware_accelerator = HardwareAccelerator.instance()
-        model_config = PaddleModelConfig(hardware_accelerator)
-        # 使用 TextDetection 公开 API（PaddleOCR 3.x）
-        kwargs = {
-            'model_dir': model_config.DET_MODEL_PATH,
-            'device': 'gpu:0' if hardware_accelerator.has_cuda() else 'cpu',
-            'enable_mkldnn': False,
-        }
-        if model_config.DET_MODEL_NAME:
-            kwargs['model_name'] = model_config.DET_MODEL_NAME
-        self.text_detector = TextDetection(**kwargs)
+        model_config = PaddleModelConfig()
+        self.text_detector = TextDetection(
+            model_name=model_config.DET_MODEL_NAME,
+            model_dir=model_config.DET_MODEL_PATH,
+            device=hardware_accelerator.paddle_device,
+            enable_mkldnn=False,
+        )
 
     def detect_subtitle(self, img):
         """
@@ -37,5 +30,5 @@ class SubtitleDetect:
         if not results:
             return np.array([]), 0
         res = results[0]
-        dt_polys = res.get('dt_polys', np.array([]))
+        dt_polys = res.get("dt_polys", np.array([]))
         return dt_polys, 0

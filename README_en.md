@@ -116,6 +116,8 @@ For the command-line extractor, run `uv run --locked --group cpu python -m backe
 
 `pyproject.toml` and `uv.lock` define the source environment. The existing `requirements*.txt` files belong to the legacy packaging workflow. The uv DirectML profile uses the Python 3.13 wheel for ONNX Runtime 1.20.1. The legacy Paddle2ONNX 1.3.1 dependency has no Python 3.13 wheel and is unused by the extractor.
 
+The source environment uses PaddleOCR 3.8 with the bundled [PP-OCRv6 inference models](https://www.paddleocr.ai/latest/en/version3.x/pipeline_usage/OCR.html). Fast uses small models and selects the medium recognizer for Traditional Chinese. Auto and Accurate use medium models. Languages outside PP-OCRv6 coverage use their bundled PP-OCRv5 recognizer where available. Builds using older PaddleOCR releases use the bundled PP-OCRv5 models.
+
 ### Development checks
 
 The default development group installs Ruff and ty into `.venv`.

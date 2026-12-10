@@ -81,6 +81,10 @@ class HardwareAccelerator:
             return []
         return self.__onnx_providers
 
+    @property
+    def paddle_device(self):
+        return "gpu:0" if self.has_cuda() else "cpu"
+
     def has_cuda(self):
         if not self.__enabled:
             return False
@@ -88,7 +92,3 @@ class HardwareAccelerator:
     
     def set_enabled(self, enable):
         self.__enabled = enable
-
-        
-
-    

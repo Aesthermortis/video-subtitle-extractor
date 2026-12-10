@@ -57,7 +57,7 @@ class SubtitleExtractor:
         self.hardware_accelerator = HardwareAccelerator.instance()
         # 是否使用硬件加速
         self.hardware_accelerator.set_enabled(config.hardwareAcceleration.value)
-        self.model_config = PaddleModelConfig(self.hardware_accelerator)
+        self.model_config = PaddleModelConfig()
         # 视频路径
         self.video_path = vd_path
         self.video_cap = cv2.VideoCapture()
@@ -147,8 +147,9 @@ class SubtitleExtractor:
         )
         # 打印加载模型信息
         self.append_output(
-            f"  DET: {os.path.basename(self.model_config.DET_MODEL_PATH)}  |  REC: {os.path.basename(self.model_config.REC_MODEL_PATH)}"
+            f"  DET: {self.model_config.DET_MODEL_NAME}  |  REC: {self.model_config.REC_MODEL_NAME}"
         )
+        self.append_output(f"  OCR device: {self.hardware_accelerator.paddle_device}")
         self.append_output("-----------------------------")
         # 打印视频帧提取开始提示
         self.append_output(tr["Main"]["StartProcessFrame"])
