@@ -12,10 +12,10 @@ import shutil
 import sys
 import tempfile
 import traceback
-import unicodedata
-from collections import Counter, namedtuple
+from collections import Counter
 from pathlib import Path
 from threading import Thread
+from types import SimpleNamespace
 
 import cv2
 from Levenshtein import ratio
@@ -41,7 +41,16 @@ from backend.tools.paddle_model_config import PaddleModelConfig
 from backend.tools.process_manager import ProcessManager
 from backend.tools.subtitle_detect import SubtitleDetect
 from backend.tools.constant import VideoSubFinderDecoder
-from backend.tools.video_capture import read_video_metadata, seek_video_frame
+from backend.tools.subtitle_timeline import (
+    SubtitleWindow,
+    consolidate_subtitles,
+    normalize_subtitle_text,
+)
+from backend.tools.video_capture import (
+    frame_timestamp_ms,
+    read_video_metadata,
+    seek_video_frame,
+)
 
 
 class SubtitleExtractor:
@@ -63,6 +72,7 @@ class SubtitleExtractor:
         self.video_cap = cv2.VideoCapture()
         # 定义是否使用vsf提取字幕帧
         self.use_vsf = False
+        self.subtitle_windows = []
         # 定义输出字幕文件路径
         self.subtitle_output_path = os.path.splitext(self.video_path)[0] + ".srt"
         # 自定义ocr对象
@@ -92,6 +102,7 @@ class SubtitleExtractor:
         """
         with self.lock:
             self.use_vsf = False
+            self.subtitle_windows.clear()
             self.isFinished = False
             self.video_cap = cv2.VideoCapture(self.video_path)
             try:
@@ -256,34 +267,38 @@ class SubtitleExtractor:
         # 计算采样间隔（每隔多少帧取一帧）
         frame_interval = int(self.fps // config.extractFrequency.value)
         frame_interval = max(frame_interval, 1)
-        # 当前视频帧的帧号
-        current_frame_no = 0
-        total_frames = int(self.frame_count)
-        while current_frame_no < total_frames:
-            # 直接跳到目标帧
-            seek_video_frame(self.video_cap, current_frame_no + 1)
+        previous = None
+        for frame_no in range(1, self.frame_count + 1, frame_interval):
+            seek_video_frame(self.video_cap, frame_no)
             ret, _ = self.video_cap.read()
             if not ret:
                 raise RuntimeError(
-                    f"Could not read sampled video frame {current_frame_no + 1}."
+                    f"Could not read sampled video frame {frame_no}."
                 )
-            current_frame_no += 1
-            # subtitle_ocr_task_queue: (total_frame_count总帧数, current_frame_no当前帧, dt_box检测框, rec_res识别结果, 当前帧时间，subtitle_area字幕区域)
-            task = (
-                self.frame_count,
-                current_frame_no,
-                None,
-                None,
-                None,
-                config.subtitleArea.value,
+            timestamp = frame_timestamp_ms(
+                self.video_cap, frame_no, self.fps, previous
             )
-            self.subtitle_ocr_task_queue.put(task)
-            # 更新进度条
-            self.update_progress(
-                frame_extract=(current_frame_no / self.frame_count) * 100
+            if previous is not None:
+                previous_no, previous_time = previous
+                # The next sample bounds the estimated interval between observations.
+                self.subtitle_windows.append(
+                    SubtitleWindow(previous_time, timestamp, previous_no)
+                )
+            previous = (frame_no, timestamp)
+
+            self.subtitle_ocr_task_queue.put(
+                (self.frame_count, frame_no, None, None, None, config.subtitleArea.value)
             )
-            # 跳到下一个采样帧
-            current_frame_no = current_frame_no + frame_interval - 1
+            self.update_progress(frame_extract=frame_no / self.frame_count * 100)
+
+        if previous is not None:
+            frame_no, timestamp = previous
+            remaining = max(
+                1, round((self.frame_count - frame_no + 1) * 1000 / self.fps)
+            )
+            self.subtitle_windows.append(
+                SubtitleWindow(timestamp, timestamp + remaining, frame_no)
+            )
 
     def extract_frame_by_det(self):
         subtitle_detector = SubtitleDetect()
@@ -292,22 +307,35 @@ class SubtitleExtractor:
         area = self.sub_area
         similarity = config.thresholdTextSimilarity.value / 100.0
         default_area = config.subtitleArea.value
+        options = SimpleNamespace(**self._ocr_options())
         strict_region = not (
-            config.subtitleAreaDeviationRate.value or config.debugOcrLoss.value
+            options.SUB_AREA_DEVIATION_RATE or options.DEBUG_OCR_LOSS
         )
         current_frame_no = 0
         last_progress = -1
-        start_frame_no = None
+        start = None
         start_text = ""
         previous_result = (0, [], [])
+        previous_timestamp = None
+        last_end_ms = 0
+        nominal_duration = max(1, round(1000 / self.fps))
         previous_frame = None
         polygons = []
-        boxes, recognition, text = [], [], ""
+        boxes, recognition, text, provisional_text = [], [], "", ""
 
         def enqueue(frame_no, boxes, recognition):
             self.subtitle_ocr_task_queue.put(
                 (self.frame_count, frame_no, boxes, recognition, None, default_area)
             )
+
+        def finish_interval():
+            if start is not None:
+                start_frame_no, start_ms = start
+                self.subtitle_windows.append(
+                    SubtitleWindow(start_ms, last_end_ms, start_frame_no)
+                )
+                if previous_result[0] > start_frame_no:
+                    enqueue(*previous_result)
 
         with tqdm(
             total=int(self.frame_count), unit="f", position=0, file=sys.__stdout__
@@ -318,6 +346,12 @@ class SubtitleExtractor:
                     break
                 current_frame_no += 1
                 progress.update(1)
+                timestamp = frame_timestamp_ms(
+                    self.video_cap, current_frame_no, self.fps, previous_timestamp
+                )
+                previous_timestamp = (current_frame_no, timestamp)
+                if start is not None and previous_result[0] == current_frame_no - 1:
+                    last_end_ms = timestamp
                 # The detector uses the whole frame. Reuse only identical inputs.
                 if previous_frame is None or not array_equal(previous_frame, frame):
                     detected, _ = subtitle_detector.detect_subtitle(frame)
@@ -335,25 +369,41 @@ class SubtitleExtractor:
                         ]
                         if strict_region or not inside:
                             polygons = inside
+                    text = provisional_text = ""
                     if polygons:
                         boxes, recognition = self.ocr.recognize_regions(frame, polygons)
-                        text = "".join(self.__get_area_text((boxes, recognition)))
+                        lines = list(
+                            subtitle_ocr.classify_lines(boxes, recognition, area, options)
+                        )
+                        text = " ".join(
+                            line.text for line in lines if line.rejection is None
+                        )
+                        provisional_text = " ".join(
+                            line.text for line in lines if line.rejection == "OcrDropConfidentLow"
+                        )
                     previous_frame = frame
 
-                if polygons:
-                    if start_frame_no is None or ratio(start_text, text) <= similarity:
-                        if (
-                            start_frame_no is not None
-                            and previous_result[0] > start_frame_no
-                        ):
-                            enqueue(*previous_result)
-                        start_frame_no, start_text = current_frame_no, text
+                if text:
+                    if start is None or start_text != text:
+                        finish_interval()
+                        start = (current_frame_no, timestamp)
+                        start_text = text
                         enqueue(current_frame_no, boxes, recognition)
                     previous_result = (current_frame_no, boxes, recognition)
-                elif start_frame_no is not None:
-                    if previous_result[0] > start_frame_no:
-                        enqueue(*previous_result)
-                    start_frame_no = None
+                    last_end_ms = timestamp + nominal_duration
+                elif start is not None:
+                    # A single uncertain frame can only be bridged by the same trusted text.
+                    uncertain = (
+                        polygons
+                        and current_frame_no == previous_result[0] + 1
+                        and (
+                            not provisional_text
+                            or ratio(start_text, provisional_text) >= similarity
+                        )
+                    )
+                    if not uncertain:
+                        finish_interval()
+                        start = None
 
                 frame_progress = min(100, current_frame_no * 100 // self.frame_count)
                 if frame_progress != last_progress:
@@ -364,8 +414,7 @@ class SubtitleExtractor:
             raise RuntimeError(
                 f"Video decoding stopped at frame {current_frame_no} of {self.frame_count}."
             )
-        if start_frame_no is not None and previous_result[0] > start_frame_no:
-            enqueue(*previous_result)
+        finish_interval()
 
     def extract_frame_by_vsf(self):
         """
@@ -628,7 +677,10 @@ class SubtitleExtractor:
         将场景里提取的文字过滤，仅保留字幕区域
         """
         # 获取潜在字幕区域
-        subtitle_area = self._detect_subtitle_area()[0][0]
+        detected_areas = self._detect_subtitle_area()
+        if not detected_areas:
+            return
+        subtitle_area = detected_areas[0][0]
 
         # 随机选择一帧，将所水印区域标记出来，用户看图判断是否是水印区域
         cap = cv2.VideoCapture(self.video_path)
@@ -730,77 +782,52 @@ class SubtitleExtractor:
             self.append_output(txt_path)
 
     def generate_subtitle_file(self, output_path):
-        """
-        生成srt格式的字幕文件
-        """
-        if not self.use_vsf:
-            subtitle_content = self._remove_duplicate_subtitle()
-            if not subtitle_content:
-                raise RuntimeError("No subtitles were recognized in the selected area.")
-            # 保存持续时间不足1秒的字幕行，用于后续处理
-            post_process_subtitle = []
-            with open(output_path, mode="w", encoding="utf-8") as f:
-                for index, content in enumerate(subtitle_content):
-                    line_code = index + 1
-                    frame_start = self._frame_to_timecode(int(content[0]))
-                    # 比较起始帧号与结束帧号， 如果字幕持续时间不足1秒，则将显示时间设为1s
-                    if abs(int(content[1]) - int(content[0])) < self.fps:
-                        frame_end = self._frame_to_timecode(
-                            int(int(content[0]) + self.fps)
-                        )
-                        post_process_subtitle.append(line_code)
-                    else:
-                        frame_end = self._frame_to_timecode(int(content[1]))
-                    frame_content = content[2]
-                    subtitle_line = (
-                        f"{line_code}\n{frame_start} --> {frame_end}\n{frame_content}\n"
-                    )
-                    f.write(subtitle_line)
-            # 返回持续时间低于1s的字幕行
-            return post_process_subtitle
+        self._save_subtitles(
+            output_path,
+            self.subtitle_windows,
+            keep_empty=False,
+            missing_text="No subtitles were recognized in the selected area.",
+        )
 
     def generate_subtitle_file_vsf(self, output_path):
-        if not self.use_vsf:
-            return
-        subs = pysrt.open(self.vsf_subtitle, error_handling=pysrt.ERROR_RAISE)
-        if not subs:
+        timings = pysrt.open(self.vsf_subtitle, error_handling=pysrt.ERROR_RAISE)
+        if not timings:
             raise RuntimeError(
                 "VideoSubFinder returned no subtitle timings. Check the video decoder and selected area."
             )
-        sub_no_map = {}
-        for sub in subs:
-            sub.start.no = self._timestamp_to_frameno(sub.start.ordinal)
-            sub_no_map[sub.start.no] = sub
-
-        subtitle_content = self._remove_duplicate_subtitle()
-        subtitle_content_start_map = {int(a[0]): a for a in subtitle_content}
-        final_subtitles = []
-        matched_text = False
-        for sub in subs:
-            found = sub.start.no in subtitle_content_start_map
-            if found:
-                subtitle_content_line = subtitle_content_start_map[sub.start.no]
-                sub.text = subtitle_content_line[2]
-                matched_text = matched_text or bool(sub.text.strip())
-                end_no = int(subtitle_content_line[1])
-                sub.end = sub_no_map[end_no].end if end_no in sub_no_map else sub.end
-                sub.index = len(final_subtitles) + 1
-                final_subtitles.append(sub)
-
-            if not found and not config.deleteEmptyTimeStamp.value:
-                # 保留时间轴
-                sub.text = ""
-                sub.index = len(final_subtitles) + 1
-                final_subtitles.append(sub)
-                continue
-
-        if not matched_text:
-            raise RuntimeError(
-                "VideoSubFinder found subtitle timings, but no recognized text matched them in the selected area."
-            )
-        pysrt.SubRipFile(final_subtitles).save(
-            output_path, encoding="utf-8"
+        windows = (
+            SubtitleWindow(cue.start.ordinal, cue.end.ordinal, cue.start.ordinal)
+            for cue in timings
         )
+        self._save_subtitles(
+            output_path,
+            windows,
+            keep_empty=not config.deleteEmptyTimeStamp.value,
+            missing_text=(
+                "VideoSubFinder found subtitle timings, but no recognized text matched them in the selected area."
+            ),
+        )
+
+    def _save_subtitles(self, output_path, windows, *, keep_empty, missing_text):
+        grouped = {}
+        with open(self.raw_subtitle_path, encoding="utf-8") as raw:
+            for line in raw:
+                fields = line.split("\t", 2)
+                if len(fields) == 3:
+                    key, _, content = fields
+                    grouped.setdefault(int(key), []).append(content.strip())
+        recognized_text = {
+            key: normalize_subtitle_text(" ".join(lines))
+            for key, lines in grouped.items()
+        }
+        cues = consolidate_subtitles(windows, recognized_text, keep_empty=keep_empty)
+        if not any(text for _, _, text in cues):
+            raise RuntimeError(missing_text)
+        subtitles = [
+            pysrt.SubRipItem(index=index, start=start, end=end, text=text)
+            for index, (start, end, text) in enumerate(cues, 1)
+        ]
+        pysrt.SubRipFile(subtitles).save(output_path, encoding="utf-8")
 
     def _detect_watermark_area(self):
         """
@@ -862,115 +889,8 @@ class SubtitleExtractor:
             y_coordinates_list.append((int(text_position[2]), int(text_position[3])))
         return Counter(y_coordinates_list).most_common(1)
 
-    def _frame_to_timecode(self, frame_no):
-        """
-        将视频帧转换成时间（纯计算，不打开视频文件）
-        :param frame_no: 视频的帧号，i.e. 第几帧视频帧
-        :returns: SMPTE格式时间戳 as string, 如'01:02:12,032'
-        """
-        total_ms = frame_no / self.fps * 1000
-        total_ms_int = int(total_ms)
-        milliseconds = total_ms_int % 1000
-        total_seconds = total_ms_int // 1000
-        seconds = total_seconds % 60
-        minutes = (total_seconds // 60) % 60
-        hours = total_seconds // 3600
-        return "%02d:%02d:%02d,%03d" % (hours, minutes, seconds, milliseconds)
-
     def _timestamp_to_frameno(self, time_ms):
         return round(time_ms * self.fps / 1000)
-
-    def _frameno_to_milliseconds(self, frame_no):
-        return float(int(frame_no / self.fps * 1000))
-
-    def _remove_duplicate_subtitle(self):
-        """
-        读取原始的raw txt，去除重复行，返回去除了重复后的字幕列表
-        """
-        self._concat_content_with_same_frameno()
-        with open(self.raw_subtitle_path, mode="r", encoding="utf-8") as r:
-            lines = r.readlines()
-        RawInfo = namedtuple("RawInfo", "no content")
-        content_list = []
-        for line in lines:
-            frame_no = line.split("\t")[0]
-            content = line.split("\t")[2]
-            content_list.append(RawInfo(frame_no, content))
-        # 去重后的字幕列表
-        unique_subtitle_list = []
-        idx_i = 0
-        content_list_len = len(content_list)
-        # 循环遍历每行字幕，记录开始时间与结束时间
-        last_reported_idx = -1
-        report_interval = max(1, content_list_len // 100)
-        while idx_i < content_list_len:
-            i = content_list[idx_i]
-            start_frame = i.no
-            idx_j = idx_i
-            while idx_j < content_list_len:
-                # 定期更新去重进度（post: 20→85），基于 idx_j 推进
-                if idx_j - last_reported_idx >= report_interval:
-                    last_reported_idx = idx_j
-                    self.update_progress(post=20 + int(65 * idx_j / content_list_len))
-                # 计算当前行与下一行的Levenshtein距离
-                # 判决idx_j的下一帧是否与idx_i不同，若不同（或者是最后一帧）则找到结束帧
-                if idx_j + 1 == content_list_len or ratio(
-                    i.content.replace(" ", ""),
-                    content_list[idx_j + 1].content.replace(" ", ""),
-                ) < (config.thresholdTextSimilarity.value / 100.0):
-                    # 若找到终点帧,定义字幕结束帧帧号
-                    end_frame = content_list[idx_j].no
-                    if not self.use_vsf:
-                        if end_frame == start_frame and idx_j + 1 < content_list_len:
-                            # 针对只有一帧的情况，以下一帧的开始时间为准(除非是最后一帧)
-                            end_frame = content_list[idx_j + 1][0]
-                    # 寻找最长字幕
-                    similar_list = content_list[idx_i : idx_j + 1]
-                    similar_content_strip_list = [
-                        item.content.replace(" ", "") for item in similar_list
-                    ]
-                    index, _ = max(
-                        enumerate(similar_content_strip_list), key=lambda x: len(x[1])
-                    )
-
-                    # 添加进列表
-                    unique_subtitle_list.append(
-                        (start_frame, end_frame, similar_list[index].content)
-                    )
-                    idx_i = idx_j + 1
-                    break
-                else:
-                    idx_j += 1
-                    continue
-        return unique_subtitle_list
-
-    def _concat_content_with_same_frameno(self):
-        """
-        将raw txt文本中具有相同帧号的字幕行合并
-        """
-        with open(self.raw_subtitle_path, mode="r", encoding="utf-8") as r:
-            lines = r.readlines()
-
-        # 用dict按frame_no分组，保留原始顺序
-        from collections import OrderedDict
-
-        grouped = OrderedDict()
-        for line in lines:
-            parts = line.split("\t", 2)
-            if len(parts) < 3:
-                continue
-            frame_no, coordinate, content = parts
-            if frame_no not in grouped:
-                grouped[frame_no] = (coordinate, [])
-            grouped[frame_no][1].append(content)
-
-        with open(self.raw_subtitle_path, mode="w", encoding="utf-8") as f:
-            for frame_no, (coordinate, contents) in grouped.items():
-                merged = " ".join(contents).replace("\n", " ")
-                if not merged.endswith("\n"):
-                    merged += "\n"
-                merged = unicodedata.normalize("NFKC", merged)
-                f.write(f"{frame_no}\t{coordinate}\t{merged}")
 
     def _unite_coordinates(self, coordinates_list):
         """
@@ -1043,29 +963,6 @@ class SubtitleExtractor:
         res = dot(a / a_norm, b / b_norm)
         return res
 
-    def __get_area_text(self, ocr_result):
-        """
-        获取字幕区域内的文本内容
-        """
-        box, text = ocr_result
-        coordinates = get_coordinates(box)
-        area_text = []
-        for content, coordinate in zip(text, coordinates):
-            sub_area = self.sub_area
-            if sub_area is not None:
-                xmin = coordinate[0]
-                xmax = coordinate[1]
-                ymin = coordinate[2]
-                ymax = coordinate[3]
-                if (
-                    sub_area.xmin <= xmin
-                    and xmax <= sub_area.xmax
-                    and sub_area.ymin <= ymin
-                    and ymax <= sub_area.ymax
-                ):
-                    area_text.append(content[0])
-        return area_text
-
     @staticmethod
     def __is_coordinate_similar(coordinate1, coordinate2):
         """
@@ -1107,6 +1004,15 @@ class SubtitleExtractor:
         # 通知所有监听器
         self.notify_progress_listeners()
 
+    def _ocr_options(self):
+        return {
+            "REC_CHAR_TYPE": config.language.value,
+            "DROP_SCORE": config.dropScore.value / 100.0,
+            "SUB_AREA_DEVIATION_RATE": config.subtitleAreaDeviationRate.value / 100.0,
+            "DEBUG_OCR_LOSS": config.debugOcrLoss.value,
+            "HARDWARD_ACCELERATOR": self.hardware_accelerator,
+        }
+
     def start_subtitle_ocr_async(self):
         def get_ocr_progress():
             """
@@ -1147,15 +1053,8 @@ class SubtitleExtractor:
                         ocr_pct = min(99, processed_count)
                     self.update_progress(ocr=ocr_pct)
 
-        options = {
-            "REC_CHAR_TYPE": config.language.value,
-            "DROP_SCORE": config.dropScore.value / 100.0,
-            "SUB_AREA_DEVIATION_RATE": config.subtitleAreaDeviationRate.value / 100.0,
-            "DEBUG_OCR_LOSS": config.debugOcrLoss.value,
-            "HARDWARD_ACCELERATOR": self.hardware_accelerator,
-        }
         process, task_queue, progress_queue = subtitle_ocr.async_start(
-            self.video_path, self.raw_subtitle_path, self.sub_area, options
+            self.video_path, self.raw_subtitle_path, self.sub_area, self._ocr_options()
         )
         ProcessManager.instance().add_process(process)
         self.manage_process(process.pid)

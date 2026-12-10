@@ -8,6 +8,7 @@ from tqdm import tqdm
 from backend.tools.ocr import OcrRecogniser, get_coordinates
 from backend.tools.constant import SubtitleArea
 from backend.tools import constant
+from backend.tools.subtitle_timeline import normalize_subtitle_text
 from backend.tools.video_capture import seek_video_frame
 from threading import Thread
 import queue
@@ -17,86 +18,71 @@ from collections import namedtuple
 from backend.config import tr
 
 
+SubtitleLine = namedtuple("SubtitleLine", "text prob coordinate overflow_area_rate rejection")
+
+
+def classify_lines(boxes, recognition, sub_area, options, origin=(0, 0)):
+    x_offset, y_offset = origin
+    for (text, prob), (xmin, xmax, ymin, ymax) in zip(recognition, get_coordinates(boxes)):
+        if options.REC_CHAR_TYPE == "en":
+            text = re.sub(r"[\u4e00-\u9fa5]", "", text)
+        text = normalize_subtitle_text(text)
+        if not text:
+            continue
+        xmin, xmax = xmin + x_offset, xmax + x_offset
+        ymin, ymax = ymin + y_offset, ymax + y_offset
+        coordinate = (xmin, xmax, ymin, ymax)
+        rejection = None
+        overflow_rate = 0.0
+        if sub_area is not None:
+            width = min(sub_area.xmax, xmax) - max(sub_area.xmin, xmin)
+            height = min(sub_area.ymax, ymax) - max(sub_area.ymin, ymin)
+            if width <= 0 or height <= 0:
+                rejection = "OcrDropNoIntercetion"
+            else:
+                selection_size = (sub_area.xmax - sub_area.xmin) * (sub_area.ymax - sub_area.ymin)
+                overflow = (xmax - xmin) * (ymax - ymin) - width * height
+                overflow_rate = overflow / selection_size
+                if overflow_rate > options.SUB_AREA_DEVIATION_RATE:
+                    rejection = "OcrDropOutOfBoxRate"
+                elif prob <= options.DROP_SCORE:
+                    rejection = "OcrDropConfidentLow"
+        yield SubtitleLine(text, prob, coordinate, overflow_rate, rejection)
+
+
 def extract_subtitles(data, text_recogniser, img, raw_subtitles,
                       sub_area, options, dt_box_arg, rec_res_arg, ocr_loss_debug_path,
                       origin, debug_frame):
-    """
-    提取视频帧中的字幕信息
-    """
-    # 从参数中获取检测框与检测结果
-    dt_box = dt_box_arg
-    rec_res = rec_res_arg
-    # 如果没有检测结果，则获取检测结果
-    if dt_box is None or rec_res is None:
+    boxes, recognition = dt_box_arg, rec_res_arg
+    if boxes is None or recognition is None:
         if not img.size:
             return
-        dt_box, rec_res = text_recogniser.predict(img)
-        # rec_res格式为： ("hello", 0.997)
-    # 获取文本坐标
-    coordinates = get_coordinates(dt_box)
-    x_offset, y_offset = origin
-    if x_offset or y_offset:
-        coordinates = [(xmin + x_offset, xmax + x_offset, ymin + y_offset, ymax + y_offset)
-                       for xmin, xmax, ymin, ymax in coordinates]
-    # 将结果写入txt文本中
-    if options.REC_CHAR_TYPE == 'en':
-        # 如果识别语言为英文，则去除中文
-        text_res = [(re.sub('[\u4e00-\u9fa5]', '', res[0]), res[1]) for res in rec_res]
-    else:
-        text_res = [(res[0], res[1]) for res in rec_res]
-    line = ''
+        boxes, recognition = text_recogniser.predict(img)
+
+    selected_lines = []
     loss_list = []
-    for content, coordinate in zip(text_res, coordinates):
-        text = content[0]
-        prob = content[1]
-        if sub_area is not None:
-            selected = False
-            # 初始化超界偏差为0
-            overflow_area_rate = 0
-            # 使用AABB矩形重叠判断（比Shapely Polygon快得多）
-            c_xmin, c_xmax, c_ymin, c_ymax = coordinate
-            # 计算交集矩形
-            inter_xmin = max(sub_area.xmin, c_xmin)
-            inter_ymin = max(sub_area.ymin, c_ymin)
-            inter_xmax = min(sub_area.xmax, c_xmax)
-            inter_ymax = min(sub_area.ymax, c_ymax)
-            has_intersection = inter_xmin < inter_xmax and inter_ymin < inter_ymax
-            drop_reason = ''
-            # 如果有交集
-            if has_intersection:
-                sub_area_w = sub_area.xmax - sub_area.xmin
-                sub_area_h = sub_area.ymax - sub_area.ymin
-                sub_area_size = sub_area_w * sub_area_h
-                inter_area = (inter_xmax - inter_xmin) * (inter_ymax - inter_ymin)
-                coord_area = (c_xmax - c_xmin) * (c_ymax - c_ymin)
-                # 计算越界允许偏差
-                overflow_area_rate = ((sub_area_size + coord_area - inter_area) / sub_area_size) - 1
-                # 如果越界比例低于设定阈值且该行文本识别的置信度高于设定阈值
-                not_overflow = overflow_area_rate <= options.SUB_AREA_DEVIATION_RATE
-                confident = prob > options.DROP_SCORE
-                if not_overflow and confident:
-                    # 保留该帧
-                    selected = True
-                    line += f'{str(data["i"]).zfill(8)}\t{coordinate}\t{text}\n'
-                    raw_subtitles.append(f'{str(data["i"]).zfill(8)}\t{coordinate}\t{text}\n')
-                else:
-                    if not not_overflow:
-                        drop_reason = tr['Main']['OcrDropOutOfBoxRate'].format(int(options.SUB_AREA_DEVIATION_RATE * 100), int(overflow_area_rate * 100))
-                    elif not confident:
-                        drop_reason = tr['Main']['OcrDropConfidentLow'].format(int(options.DROP_SCORE * 100))
-            else:
-                drop_reason = tr['Main']['OcrDropNoIntercetion']
-            if drop_reason:
-                tqdm.write(tr['Main']['OcrResultWithDropReason'].format(text, round(prob * 100,1), drop_reason))
-            else:
-                tqdm.write(tr['Main']['OcrResult'].format(text, round(prob * 100,1)))
-            # 保存丢掉的识别结果
-            loss_info = namedtuple('loss_info', 'text prob overflow_area_rate coordinate selected')
-            loss_list.append(loss_info(text, prob, overflow_area_rate, coordinate, selected))
-        else:
-            raw_subtitles.append(f'{str(data["i"]).zfill(8)}\t{coordinate}\t{text}\n')
-    # 输出调试信息
-    dump_debug_info(options, line, debug_frame, loss_list, ocr_loss_debug_path, sub_area, data)
+    for line in classify_lines(boxes, recognition, sub_area, options, origin):
+        if line.rejection is None:
+            selected_lines.append(f'{data["i"]:08d}\t{line.coordinate}\t{line.text}\n')
+        if sub_area is None:
+            continue
+
+        loss_list.append(line)
+        if line.rejection is None:
+            tqdm.write(tr["Main"]["OcrResult"].format(line.text, round(line.prob * 100, 1)))
+            continue
+        reason = tr["Main"][line.rejection]
+        if line.rejection == "OcrDropOutOfBoxRate":
+            reason = reason.format(
+                int(options.SUB_AREA_DEVIATION_RATE * 100),
+                int(line.overflow_area_rate * 100),
+            )
+        elif line.rejection == "OcrDropConfidentLow":
+            reason = reason.format(int(options.DROP_SCORE * 100))
+        tqdm.write(tr["Main"]["OcrResultWithDropReason"].format(line.text, round(line.prob * 100, 1), reason))
+
+    raw_subtitles.extend(selected_lines)
+    dump_debug_info(options, "".join(selected_lines), debug_frame, loss_list, ocr_loss_debug_path, sub_area, data)
 
 
 def dump_debug_info(options, line, img, loss_list, ocr_loss_debug_path, sub_area, data):
@@ -109,7 +95,7 @@ def dump_debug_info(options, line, img, loss_list, ocr_loss_debug_path, sub_area
         img = cv2.rectangle(img, (sub_area.xmin, sub_area.ymin), (sub_area.xmax, sub_area.ymax), constant.BGR_COLOR_BLUE, 2)
         for loss_info in loss_list:
             coordinate = loss_info.coordinate
-            color = constant.BGR_COLOR_GREEN if loss_info.selected else constant.BGR_COLOR_RED
+            color = constant.BGR_COLOR_GREEN if loss_info.rejection is None else constant.BGR_COLOR_RED
             text = f"[{loss_info.text}] prob:{loss_info.prob:.4f} or:{loss_info.overflow_area_rate:.2f}"
             img = paint_chinese_opencv(img, text, pos=(coordinate[0], coordinate[2] - 30), color=color)
             img = cv2.rectangle(img, (coordinate[0], coordinate[2]), (coordinate[1], coordinate[3]), color, 2)
@@ -143,8 +129,8 @@ def ocr_task_consumer(ocr_queue, raw_subtitle_path, sub_area, options, progress_
     for task in iter(ocr_queue.get, None):
         if isinstance(task, Exception):
             raise task
-        frame_no, frame, dt_box, rec_res, origin, debug_frame = task
-        data['i'] = frame_no
+        frame_no, frame, dt_box, rec_res, origin, debug_frame, timestamp_ms = task
+        data['i'] = frame_no if timestamp_ms is None else timestamp_ms
         extract_subtitles(data, text_recogniser, frame, raw_subtitles, sub_area, options,
                           dt_box, rec_res, ocr_loss_debug_path, origin, debug_frame)
         processed_count += 1
@@ -194,7 +180,7 @@ def ocr_task_producer(ocr_queue, task_queue, progress_queue, video_path, sub_are
                     debug_frame = frame
                 del frame
             frame_count += 1
-            ocr_queue.put((current_frame_no, image, dt_box, rec_res, origin, debug_frame))
+            ocr_queue.put((current_frame_no, image, dt_box, rec_res, origin, debug_frame, total_ms))
     except Exception as error:
         ocr_queue.put(error)
     finally:

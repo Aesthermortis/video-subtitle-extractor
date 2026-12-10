@@ -7,6 +7,44 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
+from backend.tools.subtitle_timeline import SubtitleWindow, consolidate_subtitles
+
+
+class SubtitleTimelineTests(unittest.TestCase):
+    def test_rejects_nonpositive_intervals_even_without_recognized_text(self):
+        for start_ms, end_ms in ((40, 20), (40, 40), (-1, 40)):
+            with (
+                self.subTest(start_ms=start_ms, end_ms=end_ms),
+                self.assertRaisesRegex(ValueError, "Invalid subtitle interval"),
+            ):
+                consolidate_subtitles([SubtitleWindow(start_ms, end_ms, 1)], {})
+
+    def test_merges_overlapping_equal_text_and_preserves_a_gap(self):
+        windows = [
+            SubtitleWindow(0, 40, 1),
+            SubtitleWindow(20, 60, 2),
+            SubtitleWindow(60, 80, 3),
+            SubtitleWindow(100, 120, 4),
+        ]
+        self.assertEqual(
+            consolidate_subtitles(windows, dict.fromkeys(range(1, 5), "谢谢")),
+            [(0, 80, "谢谢"), (100, 120, "谢谢")],
+        )
+
+    def test_rejects_out_of_order_starts_even_when_text_matches(self):
+        windows = [SubtitleWindow(40, 80, 1), SubtitleWindow(20, 60, 2)]
+        with self.assertRaisesRegex(ValueError, "out of order"):
+            consolidate_subtitles(windows, {1: "谢谢", 2: "谢谢"})
+
+    def test_rejects_conflicting_overlap_with_a_previous_merged_interval(self):
+        windows = [
+            SubtitleWindow(0, 80, 1),
+            SubtitleWindow(20, 40, 2),
+            SubtitleWindow(60, 100, 3),
+        ]
+        with self.assertRaisesRegex(ValueError, "60 ms overlaps.*80 ms"):
+            consolidate_subtitles(windows, {1: "谢谢", 2: "谢谢", 3: "保重"})
+
 
 class ExtractionIntegrityTests(unittest.TestCase):
     @classmethod
@@ -23,6 +61,7 @@ class ExtractionIntegrityTests(unittest.TestCase):
         self.enterContext(patch.object(self.main, "PaddleModelConfig"))
         for setting in (
             self.main.config.debugNoDeleteCache,
+            self.main.config.debugOcrLoss,
             self.main.config.wordSegmentation,
             self.main.config.generateTxt,
         ):
@@ -40,6 +79,13 @@ class ExtractionIntegrityTests(unittest.TestCase):
         extractor.fps = 25.0
         return extractor
 
+    def set_recognized_subtitle(self, extractor, text):
+        raw_directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        raw_path = raw_directory / "raw.txt"
+        raw_path.write_text(f"1\t(1, 2, 1, 2)\t{text}\n", encoding="utf-8")
+        extractor.raw_subtitle_path = raw_path
+        extractor.subtitle_windows = [self.main.SubtitleWindow(0, 1000, 1)]
+
     def valid_capture(self):
         cv2 = self.main.cv2
         capture = Mock()
@@ -48,6 +94,7 @@ class ExtractionIntegrityTests(unittest.TestCase):
             cv2.CAP_PROP_FRAME_COUNT: 3.0,
             cv2.CAP_PROP_FRAME_WIDTH: 640.0,
             cv2.CAP_PROP_FRAME_HEIGHT: 480.0,
+            cv2.CAP_PROP_POS_MSEC: 0.0,
         }
         capture.get.side_effect = metadata.__getitem__
         return capture, metadata
@@ -109,10 +156,8 @@ class ExtractionIntegrityTests(unittest.TestCase):
 
         for index, name in enumerate(("source_a", "source_b"), start=3):
             extractor = self.new_extractor(self.directory / name)
-            with patch.object(
-                extractor, "_remove_duplicate_subtitle", return_value=[(1, 26, name)]
-            ):
-                extractor._publish_subtitle_files()
+            self.set_recognized_subtitle(extractor, name)
+            extractor._publish_subtitle_files()
             result = Path(extractor.subtitle_output_path)
             self.assertEqual(result, self.destination.with_stem(f"episode ({index})"))
             self.assertIn(name, result.read_text(encoding="utf-8"))
@@ -127,17 +172,13 @@ class ExtractionIntegrityTests(unittest.TestCase):
     def test_failed_txt_export_leaves_existing_files_and_no_partial_result(self):
         self.main.config.generateTxt.value = True
         self.destination.write_bytes(b"existing srt")
+        self.set_recognized_subtitle(self.extractor, "text")
 
         def fail_export(staged_srt):
             staged_srt.with_suffix(".txt").write_bytes(b"partial")
             raise OSError("write failed")
 
         with (
-            patch.object(
-                self.extractor,
-                "_remove_duplicate_subtitle",
-                return_value=[(1, 26, "text")],
-            ),
             patch.object(self.extractor, "srt2txt", side_effect=fail_export),
             self.assertRaisesRegex(OSError, "write failed"),
         ):
@@ -148,6 +189,7 @@ class ExtractionIntegrityTests(unittest.TestCase):
 
     def test_srt_created_during_publication_is_preserved(self):
         self.main.config.generateTxt.value = True
+        self.set_recognized_subtitle(self.extractor, "text")
         publish_name = "rename" if os.name == "nt" else "link"
         publish = getattr(os, publish_name)
 
@@ -157,11 +199,6 @@ class ExtractionIntegrityTests(unittest.TestCase):
             publish(source, target)
 
         with (
-            patch.object(
-                self.extractor,
-                "_remove_duplicate_subtitle",
-                return_value=[(1, 26, "text")],
-            ),
             patch.object(
                 self.main.os, publish_name, side_effect=publish_with_collision
             ),
@@ -228,6 +265,32 @@ class ExtractionIntegrityTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "sampled video frame 1"):
             self.extractor.extract_frame_by_fps()
 
+    def test_sampled_timeline_keeps_unrecognized_samples_as_gaps(self):
+        cv2 = self.main.cv2
+        capture, metadata = self.valid_capture()
+        positions = iter((0.0, 170.0, 410.0))
+        capture.get.side_effect = lambda prop: (
+            next(positions) if prop == cv2.CAP_PROP_POS_MSEC else metadata[prop]
+        )
+        capture.read.return_value = (True, object())
+        self.extractor.video_cap = capture
+        self.extractor.frame_count = 11
+        self.set_setting(self.main.config.extractFrequency, 5)
+        self.extractor.subtitle_ocr_task_queue = Queue()
+        self.extractor.extract_frame_by_fps()
+        raw_path = self.directory / "raw.txt"
+        raw_path.write_text(
+            "1\t(1, 2, 1, 2)\t谢谢\n11\t(1, 2, 1, 2)\t谢谢\n", encoding="utf-8"
+        )
+        self.extractor.raw_subtitle_path = raw_path
+        self.extractor.generate_subtitle_file(self.destination)
+
+        subtitles = self.main.pysrt.open(self.destination, encoding="utf-8")
+        self.assertEqual(
+            [(s.start.ordinal, s.end.ordinal, s.text) for s in subtitles],
+            [(0, 170, "谢谢"), (410, 450, "谢谢")],
+        )
+
     def test_accurate_reuses_detection_and_queues_original_segment_boundaries(self):
         area = self.main.SubtitleArea(0, 100, 0, 100)
         detections = np.array([[(15, 20), (40, 20), (40, 32), (15, 32)]])
@@ -262,6 +325,8 @@ class ExtractionIntegrityTests(unittest.TestCase):
         self.extractor.sub_area = area
         self.extractor.frame_count = len(frames)
         self.set_setting(self.main.config.thresholdTextSimilarity, 80)
+        self.set_setting(self.main.config.language, "ch")
+        self.set_setting(self.main.config.dropScore, 75)
         self.extractor.subtitle_ocr_task_queue = Queue()
         self.extractor.ocr = Mock()
         self.extractor.ocr.recognize_regions.side_effect = recognize
@@ -287,6 +352,14 @@ class ExtractionIntegrityTests(unittest.TestCase):
             ],
         )
         self.extractor.ocr.predict.assert_not_called()
+        self.assertEqual(
+            self.extractor.subtitle_windows,
+            [
+                self.main.SubtitleWindow(0, 120, 1),
+                self.main.SubtitleWindow(120, 200, 4),
+                self.main.SubtitleWindow(240, 280, 7),
+            ],
+        )
 
     def test_ocr_producer_propagates_a_failed_seek(self):
         from backend.tools import subtitle_ocr
@@ -310,6 +383,67 @@ class ExtractionIntegrityTests(unittest.TestCase):
         capture.read.assert_not_called()
         capture.release.assert_called_once()
 
+    def test_accurate_bridges_isolated_uncertainty_but_keeps_confident_variants(self):
+        from backend.tools import subtitle_ocr
+
+        cv2 = self.main.cv2
+        capture, metadata = self.valid_capture()
+        times = iter((0, 38, 81, 120, 165, 200, 243, 290, 327))
+        capture.get.side_effect = lambda prop: (
+            next(times) if prop == cv2.CAP_PROP_POS_MSEC else metadata[prop]
+        )
+        frames = [np.full((120, 120, 3), index, dtype=np.uint8) for index in range(9)]
+        capture.read.side_effect = [(True, frame) for frame in frames] + [(False, None)]
+        first, second = "今晚必须回家", "今晚必须回乡"
+        observations = {
+            0: (first, 0.99),
+            1: (second, 0.50),
+            2: (first, 0.99),
+            3: (second, 0.99),
+            4: (first, 0.99),
+            7: (first, 0.99),
+        }
+        boxes = np.array([[(15, 20), (40, 20), (40, 32), (15, 32)]])
+        self.extractor.video_cap = capture
+        self.extractor.frame_count = len(frames)
+        self.extractor.sub_area = self.main.SubtitleArea(0, 100, 0, 100)
+        self.extractor.subtitle_ocr_task_queue = Queue()
+        self.extractor.ocr = Mock()
+        self.extractor.ocr.recognize_regions.side_effect = lambda frame, polygons: (
+            polygons,
+            [observations[int(frame[0, 0, 0])]],
+        )
+        self.set_setting(self.main.config.language, "ch")
+        self.set_setting(self.main.config.dropScore, 75)
+        self.set_setting(self.main.config.thresholdTextSimilarity, 80)
+
+        with patch.object(self.main, "SubtitleDetect") as detector:
+            detector.return_value.detect_subtitle.side_effect = lambda frame: (
+                boxes if frame[0, 0, 0] in observations else np.array([]),
+                0,
+            )
+            self.extractor.extract_frame_by_det()
+
+        jobs = self.extractor.subtitle_ocr_task_queue
+        jobs.put((len(frames), -1, None, None, None, None))
+        images = Queue()
+        options = self.main.SimpleNamespace(**self.extractor._ocr_options())
+        subtitle_ocr.ocr_task_producer(
+            images, jobs, Queue(), "video", self.extractor.sub_area, options
+        )
+        raw_path = self.directory / "raw.txt"
+        subtitle_ocr.ocr_task_consumer(
+            images, raw_path, self.extractor.sub_area, options, Queue()
+        )
+        self.extractor.raw_subtitle_path = raw_path
+        self.extractor.generate_subtitle_file(self.destination)
+
+        subtitles = self.main.pysrt.open(self.destination, encoding="utf-8")
+        self.assertEqual(
+            [(s.start.ordinal, s.end.ordinal, s.text) for s in subtitles],
+            [(0, 120, first), (120, 165, second), (165, 200, first), (290, 327, first)],
+        )
+
     def test_ocr_producer_transfers_detached_crop_with_original_coordinates(self):
         from backend.tools import subtitle_ocr
         from backend.tools.constant import SubtitleArea
@@ -331,12 +465,13 @@ class ExtractionIntegrityTests(unittest.TestCase):
             subtitle_ocr.ocr_task_producer(
                 images, tasks, Queue(), "video", None, options
             )
-        frame_no, crop, _, _, origin, debug_frame = images.get_nowait()
+        frame_no, crop, _, _, origin, debug_frame, timestamp_ms = images.get_nowait()
 
         self.assertEqual(crop.shape, (60, 180, 3))
         self.assertFalse(np.shares_memory(crop, frame))
         self.assertEqual(origin, (0, 60))
         self.assertIsNone(debug_frame)
+        self.assertIsNone(timestamp_ms)
         recognizer = Mock()
         recognizer.predict.return_value = (
             [[(5, 6), (15, 6), (15, 16), (5, 16)]],
@@ -378,7 +513,7 @@ class ExtractionIntegrityTests(unittest.TestCase):
             subtitle_ocr.ocr_task_producer(
                 images, tasks, Queue(), "video", area, options
             )
-        frame_no, image, _, _, origin, debug_frame = images.get_nowait()
+        frame_no, image, _, _, origin, debug_frame, _ = images.get_nowait()
 
         def recognize(input_image):
             if input_image.shape == frame.shape:
@@ -430,7 +565,7 @@ class ExtractionIntegrityTests(unittest.TestCase):
             )
 
         capture.assert_not_called()
-        self.assertEqual(images.get_nowait(), (2, None, [], [], (0, 0), None))
+        self.assertEqual(images.get_nowait(), (2, None, [], [], (0, 0), None, None))
         self.assertIsNone(images.get_nowait())
 
     def test_vsf_timings_without_recognized_text_are_not_published(self):
@@ -440,13 +575,87 @@ class ExtractionIntegrityTests(unittest.TestCase):
             "1\n00:00:00,000 --> 00:00:01,000\nplaceholder\n", encoding="utf-8"
         )
         self.extractor.vsf_subtitle = str(source)
+        raw_path = self.directory / "raw.txt"
+        raw_path.touch()
+        self.extractor.raw_subtitle_path = raw_path
         self.set_setting(self.main.config.deleteEmptyTimeStamp, False)
         with (
-            patch.object(self.extractor, "_remove_duplicate_subtitle", return_value=[]),
             self.assertRaisesRegex(RuntimeError, "no recognized text matched"),
         ):
             self.extractor._publish_subtitle_files()
         self.assertFalse(self.destination.exists())
+
+    def test_vsf_export_uses_exact_timestamps_when_multiple_cues_share_a_frame(self):
+        source = self.directory / "timings.srt"
+        self.main.pysrt.SubRipFile(
+            [
+                self.main.pysrt.SubRipItem(
+                    index=index, start=start, end=end, text="placeholder"
+                )
+                for index, (start, end) in enumerate(
+                    ((17, 19), (19, 20), (30, 40), (50, 70)), 1
+                )
+            ]
+        ).save(source, encoding="utf-8")
+        raw_path = self.directory / "raw.txt"
+        raw_path.write_text(
+            "17\t(1, 2, 1, 2)\t今晚回家\n19\t(1, 2, 1, 2)\t今晚回乡\n50\t(1, 2, 1, 2)\t今晚回家\n",
+            encoding="utf-8",
+        )
+        self.extractor.use_vsf = True
+        self.extractor.vsf_subtitle = source
+        self.extractor.raw_subtitle_path = raw_path
+        self.set_setting(self.main.config.deleteEmptyTimeStamp, False)
+        self.extractor.generate_subtitle_file_vsf(self.destination)
+
+        subtitles = self.main.pysrt.open(self.destination, encoding="utf-8")
+        self.assertEqual(
+            [(s.start.ordinal, s.end.ordinal, s.text) for s in subtitles],
+            [
+                (17, 19, "今晚回家"),
+                (19, 20, "今晚回乡"),
+                (30, 40, ""),
+                (50, 70, "今晚回家"),
+            ],
+        )
+
+    def test_vsf_conflicting_overlap_prevents_publication(self):
+        timings = self.directory / "timings.srt"
+        timings.write_text(
+            "1\n00:00:00,000 --> 00:00:00,080\nfirst\n\n"
+            "2\n00:00:00,060 --> 00:00:00,120\nsecond\n",
+            encoding="utf-8",
+        )
+        raw_path = self.directory / "raw.txt"
+        raw_path.write_text(
+            "0\t(1, 2, 1, 2)\t谢谢\n60\t(1, 2, 1, 2)\t保重\n", encoding="utf-8"
+        )
+        self.extractor.use_vsf = True
+        self.extractor.vsf_subtitle = timings
+        self.extractor.raw_subtitle_path = raw_path
+
+        with self.assertRaisesRegex(ValueError, "60 ms overlaps.*80 ms"):
+            self.extractor._publish_subtitle_files()
+        self.assertFalse(self.destination.exists())
+        self.assertEqual(set(self.directory.iterdir()), {timings, raw_path})
+
+    def test_export_preserves_single_frame_and_progressive_text(self):
+        raw_path = self.directory / "raw.txt"
+        original_rows = "1\t(1, 2, 1, 2)\t逐步出 \r\n2\t(1, 2, 1, 2)\t逐步出现\r\n2\t(1, 2, 3, 4)\t示例\r\n"
+        raw_path.write_bytes(original_rows.encode("utf-8"))
+        self.extractor.raw_subtitle_path = raw_path
+        self.extractor.subtitle_windows = [
+            self.main.SubtitleWindow(0, 40, 1),
+            self.main.SubtitleWindow(40, 80, 2),
+        ]
+        self.extractor.generate_subtitle_file(self.destination)
+
+        subtitles = self.main.pysrt.open(self.destination, encoding="utf-8")
+        self.assertEqual(
+            [(s.start.ordinal, s.end.ordinal, s.text) for s in subtitles],
+            [(0, 40, "逐步出"), (40, 80, "逐步出现 示例")],
+        )
+        self.assertEqual(raw_path.read_bytes(), original_rows.encode("utf-8"))
 
     @unittest.skipUnless(os.name == "nt", "requires the Windows subprocess flags")
     def test_vsf_error_log_rejects_partial_timings_despite_ambiguous_exit_code(self):

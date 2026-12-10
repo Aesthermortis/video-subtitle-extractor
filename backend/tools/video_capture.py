@@ -38,3 +38,17 @@ def seek_video_frame(capture, frame_number, timestamp=None):
         positioned = capture.set(cv2.CAP_PROP_POS_MSEC, timestamp)
     if not positioned:
         raise RuntimeError(f"Could not seek to video frame {frame_number}.")
+
+
+def frame_timestamp_ms(capture, frame_number, fps, previous=None):
+    position = capture.get(cv2.CAP_PROP_POS_MSEC)
+    if math.isfinite(position) and position >= 0:
+        timestamp = round(position)
+        if previous is None or timestamp > previous[1]:
+            return timestamp
+    nominal = round((frame_number - 1) * 1000 / fps)
+    if previous is None:
+        return nominal
+    previous_frame, previous_time = previous
+    elapsed = max(1, round((frame_number - previous_frame) * 1000 / fps))
+    return max(nominal, previous_time + elapsed)
