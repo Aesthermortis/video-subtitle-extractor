@@ -1,5 +1,7 @@
 import hashlib
 import os
+import shutil
+import stat
 import tempfile
 from pathlib import Path
 
@@ -15,7 +17,7 @@ def _parse_subtitles(content: bytes) -> pysrt.SubRipFile:
 def read_review(path: Path) -> dict:
     content = path.read_bytes()
     return {
-        "source_digest": hashlib.sha256(content).hexdigest(),
+        "source_digest": _digest(content),
         "cues": [
             {"start": cue.start.ordinal, "end": cue.end.ordinal, "text": cue.text}
             for cue in _parse_subtitles(content)
@@ -23,50 +25,62 @@ def read_review(path: Path) -> dict:
     }
 
 
-def export_review(
-    source: Path,
-    destination: Path,
-    edits: dict[str, str | None],
-    source_digest: str | None = None,
-) -> str:
-    if destination.suffix.lower() != ".srt":
-        raise ValueError("The destination must be an SRT file.")
-    content = source.read_bytes()
-    if (
-        source_digest is not None
-        and hashlib.sha256(content).hexdigest() != source_digest
-    ):
-        raise ValueError("The original SRT changed after it was loaded.")
-    subtitles = _parse_subtitles(content)
-    removed = []
-    for key, text in edits.items():
-        if not key.isascii() or not key.isdecimal() or int(key) >= len(subtitles):
-            raise ValueError(
-                "An edited subtitle no longer matches the original result."
-            )
-        index = int(key)
-        if text is None:
-            removed.append(index)
-            continue
+def _digest(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
+def _write_review(path: Path, cues: list[dict], *, intervals=None) -> str:
+    if not isinstance(cues, list):
+        raise TypeError("The subtitle document must contain a list of entries.")
+    subtitles = []
+    previous_end = 0
+    for index, cue in enumerate(cues, 1):
+        start, end, text = cue["start"], cue["end"], cue["text"]
         if (
-            not isinstance(text, str)
-            or not text.strip()
-            or any(not line.strip() for line in text.splitlines())
+            type(start) is not int
+            or type(end) is not int
+            or not previous_end <= start < end
+        ):
+            raise ValueError("The subtitle document contains an invalid interval.")
+        if intervals is not None and (start, end) not in intervals:
+            raise ValueError(
+                "An edited interval no longer matches the extraction result."
+            )
+        if not isinstance(text, str) or (
+            text and any(not line.strip() for line in text.splitlines())
         ):
             raise ValueError("Subtitle text must contain no blank lines.")
-        subtitles[index].text = text.rstrip()
+        subtitles.append(pysrt.SubRipItem(index=index, start=start, end=end, text=text))
+        previous_end = end
+    pysrt.SubRipFile(subtitles).save(path, encoding="utf-8")
+    return _digest(path.read_bytes())
 
-    for index in sorted(set(removed), reverse=True):
-        del subtitles[index]
-    if removed:
-        if not subtitles:
-            raise ValueError("At least one subtitle is required to save a copy.")
-        for index, cue in enumerate(subtitles, 1):
-            cue.index = index
 
-    with tempfile.TemporaryDirectory(prefix=".vse-", dir=destination.parent) as stage:
-        staged = Path(stage) / "review.srt"
-        subtitles.save(staged, encoding="utf-8")
-        publish = os.rename if os.name == "nt" else os.link
-        publish(staged, destination)
-    return str(destination)
+def write_extraction_review(path: Path, cues: list[dict], extracted: list[dict]) -> str:
+    if cues == extracted:
+        return _digest(path.read_bytes())
+    intervals = {(cue["start"], cue["end"]) for cue in extracted}
+    return _write_review(path, cues, intervals=intervals)
+
+
+def save_review(path: Path, cues: list[dict], source_digest: str) -> str:
+    """Replace the document after validating its current content and staging the new SRT."""
+    original = path.lstat()
+    if (
+        not stat.S_ISREG(original.st_mode)
+        or _digest(path.read_bytes()) != source_digest
+    ):
+        raise ValueError("The SRT changed after it was loaded.")
+    with tempfile.TemporaryDirectory(prefix=".vse-", dir=path.parent) as stage:
+        staged = Path(stage) / "subtitles.srt"
+        digest = _write_review(staged, cues)
+        shutil.copymode(path, staged)
+        current = path.lstat()
+        if (
+            not stat.S_ISREG(current.st_mode)
+            or not os.path.samestat(original, current)
+            or _digest(path.read_bytes()) != source_digest
+        ):
+            raise ValueError("The SRT changed after it was loaded.")
+        os.replace(staged, path)
+    return digest

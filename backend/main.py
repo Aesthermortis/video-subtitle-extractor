@@ -14,6 +14,7 @@ import tempfile
 import traceback
 from collections import Counter
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
@@ -45,6 +46,8 @@ from backend.tools.process_manager import ProcessManager
 from backend.tools.subtitle_detect import SubtitleDetect
 from backend.tools.constant import VideoSubFinderDecoder
 from backend.tools.subtitle_timeline import (
+    SubtitleListener,
+    SubtitleStream,
     SubtitleWindow,
     consolidate_subtitles,
     normalize_subtitle_text,
@@ -68,6 +71,9 @@ class SubtitleExtractor:
         options: ExtractionOptions | None = None,
         messages: Mapping[str, str] | None = None,
         confirm: Callable[[str], bool] | None = None,
+        subtitle_listener: SubtitleListener | None = None,
+        before_publish: Callable[[Path], str] | None = None,
+        publication_directory: Path | None = None,
     ):
         # 线程锁
         self.lock = threading.RLock()
@@ -76,6 +82,10 @@ class SubtitleExtractor:
         self.options = options if options is not None else ExtractionOptions()
         self.messages = messages if messages is not None else load_translations()["Main"]
         self.confirm = confirm
+        self.subtitle_listener = subtitle_listener
+        self.before_publish = before_publish
+        self.publication_directory = publication_directory
+        self.subtitle_digest: str | None = None
         self.hardware_accelerator = HardwareAccelerator(
             self.messages, enabled=self.options.hardware_acceleration
         )
@@ -104,6 +114,9 @@ class SubtitleExtractor:
         self.subtitle_ocr_task_queue = None
         # 字幕OCR进度队列
         self.subtitle_ocr_progress_queue = None
+        self._ocr_progress_thread: Thread | None = None
+        self._subtitle_stream: SubtitleStream | None = None
+        self._subtitle_stream_error: Exception | None = None
         # vsf运行状态
         self.vsf_running = False
         # 进度监听器列表
@@ -178,23 +191,35 @@ class SubtitleExtractor:
         # 打印视频帧提取开始提示
         self.append_output(self.messages["StartProcessFrame"])
         self.capture_frame_with_subtitle_area()
+        extract_frames = self.extract_frame_by_fps
+        if self.sub_area is not None and platform.system() in (
+            "Windows",
+            "Linux",
+            "Darwin",
+        ):
+            extract_frames = (
+                self.extract_frame_by_det
+                if self.hardware_accelerator.has_accelerator()
+                and self.options.mode == "accurate"
+                else self.extract_frame_by_vsf
+            )
+        self._subtitle_stream = None
+        self._subtitle_stream_error = None
+        if self.subtitle_listener and (self.sub_area is not None or self.confirm is None):
+            use_vsf = extract_frames == self.extract_frame_by_vsf
+            self._subtitle_stream = SubtitleStream(
+                self.subtitle_listener,
+                use_vsf=use_vsf,
+                keep_empty=use_vsf and not self.options.delete_empty_timestamp,
+            )
         # 创建一个字幕OCR识别进程
         subtitle_ocr_process = self.start_subtitle_ocr_async()
+        ocr_completed = False
         try:
-            if self.sub_area is not None and platform.system() in [
-                "Windows",
-                "Linux",
-                "Darwin",
-            ]:
-                if (
-                    self.hardware_accelerator.has_accelerator()
-                    and self.options.mode == "accurate"
-                ):
-                    self.extract_frame_by_det()
-                else:
-                    self.extract_frame_by_vsf()
-            else:
-                self.extract_frame_by_fps()
+            extract_frames()
+            if self._subtitle_stream is not None and self.use_vsf:
+                # The verified timing export settles the provisional VSF observations.
+                self._subtitle_stream.add(self._vsf_windows())
             self.subtitle_ocr_task_queue.put(
                 (self.frame_count, -1, None, None, None, None)
             )
@@ -203,6 +228,7 @@ class SubtitleExtractor:
                 raise RuntimeError(
                     f"OCR process exited with code {subtitle_ocr_process.exitcode}"
                 )
+            ocr_completed = True
         finally:
             if subtitle_ocr_process.is_alive():
                 subtitle_ocr_process.terminate()
@@ -210,6 +236,17 @@ class SubtitleExtractor:
             self.subtitle_ocr_task_queue.cancel_join_thread()
             self.subtitle_ocr_task_queue.close()
             self.subtitle_ocr_progress_queue.put(None)
+            if self._ocr_progress_thread is not None:
+                if ocr_completed:
+                    self._ocr_progress_thread.join()
+                else:
+                    # A terminated worker can leave the multiprocessing queue mid-write.
+                    self.subtitle_ocr_progress_queue.cancel_join_thread()
+                self._ocr_progress_thread = None
+        if self._subtitle_stream_error is not None:
+            raise self._subtitle_stream_error
+        if self._subtitle_stream is not None:
+            self._subtitle_stream.finish()
         # 打印完成提示
         self.append_output(self.messages["FinishProcessFrame"])
         self.append_output(self.messages["FinishFindSub"])
@@ -270,6 +307,11 @@ class SubtitleExtractor:
         cv2.imwrite(output_path, frame)
         seek_video_frame(self.video_cap, 1)
 
+    def _add_subtitle_window(self, window: SubtitleWindow) -> None:
+        self.subtitle_windows.append(window)
+        if self._subtitle_stream is not None:
+            self._subtitle_stream.add((window,))
+
     def extract_frame_by_fps(self):
         """
         根据帧率，定时提取视频帧，容易丢字幕，但速度快，将提取到的视频帧加入ocr识别任务队列
@@ -291,11 +333,13 @@ class SubtitleExtractor:
             if previous is not None:
                 previous_no, previous_time = previous
                 # The next sample bounds the estimated interval between observations.
-                self.subtitle_windows.append(
+                self._add_subtitle_window(
                     SubtitleWindow(previous_time, timestamp, previous_no)
                 )
             previous = (frame_no, timestamp)
 
+            if self._subtitle_stream is not None:
+                self._subtitle_stream.start(frame_no, timestamp)
             self.subtitle_ocr_task_queue.put(
                 (self.frame_count, frame_no, None, None, None, self.options.subtitle_area)
             )
@@ -306,7 +350,7 @@ class SubtitleExtractor:
             remaining = max(
                 1, round((self.frame_count - frame_no + 1) * 1000 / self.fps)
             )
-            self.subtitle_windows.append(
+            self._add_subtitle_window(
                 SubtitleWindow(timestamp, timestamp + remaining, frame_no)
             )
 
@@ -339,7 +383,7 @@ class SubtitleExtractor:
         def finish_interval():
             if start is not None:
                 start_frame_no, start_ms = start
-                self.subtitle_windows.append(
+                self._add_subtitle_window(
                     SubtitleWindow(start_ms, last_end_ms, start_frame_no)
                 )
                 if previous_result[0] > start_frame_no:
@@ -395,6 +439,8 @@ class SubtitleExtractor:
                         finish_interval()
                         start = (current_frame_no, timestamp)
                         start_text = text
+                        if self._subtitle_stream is not None:
+                            self._subtitle_stream.start(current_frame_no, timestamp)
                         enqueue(current_frame_no, boxes, recognition)
                     previous_result = (current_frame_no, boxes, recognition)
                     last_end_ms = timestamp + nominal_duration
@@ -744,9 +790,12 @@ class SubtitleExtractor:
     def _publish_subtitle_files(self):
         destination = Path(self.subtitle_output_path).absolute()
         generate_txt = self.options.generate_txt
-        with tempfile.TemporaryDirectory(
-            prefix=".vse-", dir=destination.parent
-        ) as tmp:
+        stage = (
+            tempfile.TemporaryDirectory(prefix=".vse-", dir=destination.parent)
+            if self.publication_directory is None
+            else nullcontext(self.publication_directory)
+        )
+        with stage as tmp:
             staged_srt = Path(tmp) / "subtitles.srt"
             if self.use_vsf:
                 self.generate_subtitle_file_vsf(staged_srt)
@@ -757,6 +806,8 @@ class SubtitleExtractor:
                 staged_srt, self.options.language
             ):
                 raise RuntimeError("Could not complete subtitle word segmentation.")
+            if self.before_publish is not None:
+                self.subtitle_digest = self.before_publish(staged_srt)
             if generate_txt:
                 self.srt2txt(staged_srt)
 
@@ -794,19 +845,19 @@ class SubtitleExtractor:
             missing_text="No subtitles were recognized in the selected area.",
         )
 
-    def generate_subtitle_file_vsf(self, output_path):
+    def _vsf_windows(self):
         timings = pysrt.open(self.vsf_subtitle, error_handling=pysrt.ERROR_RAISE)
         if not timings:
             raise RuntimeError(
                 "VideoSubFinder returned no subtitle timings. Check the video decoder and selected area."
             )
-        windows = (
-            SubtitleWindow(cue.start.ordinal, cue.end.ordinal, cue.start.ordinal)
-            for cue in timings
-        )
+        for cue in timings:
+            yield SubtitleWindow(cue.start.ordinal, cue.end.ordinal, cue.start.ordinal)
+
+    def generate_subtitle_file_vsf(self, output_path):
         self._save_subtitles(
             output_path,
-            windows,
+            self._vsf_windows(),
             keep_empty=not self.options.delete_empty_timestamp,
             # VideoSubFinder can close a cue one millisecond before the next starts.
             inclusive_end=True,
@@ -1021,6 +1072,7 @@ class SubtitleExtractor:
             "DROP_SCORE": self.options.drop_score / 100.0,
             "SUB_AREA_DEVIATION_RATE": self.options.subtitle_area_deviation_rate / 100.0,
             "DEBUG_OCR_LOSS": self.options.debug_ocr_loss,
+            "STREAM_SUBTITLES": self._subtitle_stream is not None,
             "MODEL_CONFIG": self.model_config,
             "PADDLE_DEVICE": self.hardware_accelerator.paddle_device,
             "MESSAGES": self.messages,
@@ -1037,12 +1089,25 @@ class SubtitleExtractor:
             notify = True
             total_tasks = None
             while True:
-                value = self.subtitle_ocr_progress_queue.get(block=True)
+                value = progress_queue.get(block=True)
                 if value is None:
                     return
                 if isinstance(value, str):
                     self.append_output(value)
                     return
+                if isinstance(value, subtitle_ocr.Observation):
+                    if (
+                        self._subtitle_stream is not None
+                        and self._subtitle_stream_error is None
+                    ):
+                        try:
+                            self._subtitle_stream.observe(
+                                value.key, value.text, value.timestamp_ms
+                            )
+                        except Exception as error:  # noqa: BLE001
+                            # Keep draining the queue so the worker can exit.
+                            self._subtitle_stream_error = error
+                    continue
                 if notify:
                     self.append_output(self.messages["StartFindSub"])
                     notify = False
@@ -1074,7 +1139,8 @@ class SubtitleExtractor:
         self.subtitle_ocr_task_queue = task_queue
         self.subtitle_ocr_progress_queue = progress_queue
         # 开启线程负责更新OCR进度
-        Thread(target=get_ocr_progress, daemon=True).start()
+        self._ocr_progress_thread = Thread(target=get_ocr_progress, daemon=True)
+        self._ocr_progress_thread.start()
         return process
 
     def srt2txt(self, srt_file):

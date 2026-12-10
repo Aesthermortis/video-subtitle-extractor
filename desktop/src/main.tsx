@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
 import { ActivityPanel } from "./activity";
@@ -12,9 +13,13 @@ import { VideoPreview } from "./preview";
 import { ExtractionQueue } from "./queue";
 import { Select } from "./select";
 import { Splitter } from "./splitter";
+import { canSave, hasUnsavedChanges } from "./subtitle-document";
 import { SubtitleReview } from "./subtitle-review";
 import { useQueue } from "./use-queue";
 import "./style.css";
+
+type TaskAction = { kind: "reset" | "remove"; id: number } | { kind: "close" };
+type Confirmation = { action: TaskAction; tasks: number[] };
 
 function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -28,6 +33,10 @@ function App() {
   const [activitySize, setActivitySize] = useState(29);
   const [reviewSize, setReviewSize] = useState(38);
   const [configuringId, configure] = useState<number>();
+  const [confirmation, setConfirmation] = useState<Confirmation>();
+  const [saveError, setSaveError] = useState<unknown>();
+  const confirming = useRef<HTMLDialogElement>(null);
+  const savingConfirmation = useRef(false);
   const triggers = useRef<HTMLDivElement>(null);
   const taskDialog = useRef<HTMLDialogElement>(null);
   const queue = useQueue();
@@ -37,6 +46,9 @@ function App() {
   const taskError = selected?.error;
   const currentError = error ?? (taskError === dismissedError ? undefined : taskError);
   const alert = currentError == null ? null : describeError(currentError, t);
+  const pending = queue.tasks.find((task) => task.id === confirmation?.tasks[0]);
+  const pendingDirty = hasUnsavedChanges(pending?.document);
+  const confirmationError = saveError == null ? null : describeError(saveError, t);
 
   async function refreshSettings() {
     setError(null);
@@ -60,6 +72,80 @@ function App() {
       taskDialog.current.showModal();
     }
   }, [configuringId]);
+
+  useEffect(() => {
+    const dialog = confirming.current;
+    if (pending && !pendingDirty && !savingConfirmation.current) {
+      dialog?.close();
+      setConfirmation(undefined);
+      return;
+    }
+    if (pending && dialog && !dialog.open) {
+      dialog.showModal();
+    }
+  }, [pending?.id, pendingDirty]);
+
+  async function perform(action: TaskAction) {
+    if (action.kind === "close") {
+      await getCurrentWindow().destroy();
+    } else if (action.kind === "reset") {
+      queue.reset(action.id);
+    } else {
+      await queue.remove(action.id);
+    }
+  }
+
+  function request(action: TaskAction) {
+    const id = action.kind === "close" ? undefined : action.id;
+    if (confirmation || queue.isSaving(id)) return;
+    const tasks = queue.pendingDocuments(id);
+    if (tasks.length) {
+      setSaveError(undefined);
+      setConfirmation({ action, tasks });
+    } else {
+      void perform(action).catch(setError);
+    }
+  }
+
+  const requestClose = useEffectEvent(() => request({ kind: "close" }));
+  useEffect(() => {
+    let active = true;
+    const listening = getCurrentWindow().onCloseRequested((event) => {
+      event.preventDefault();
+      requestClose();
+    });
+    void listening.catch((failure) => {
+      if (active) setError(failure);
+    });
+    return () => {
+      active = false;
+      void listening.then((unlisten) => unlisten(), () => {});
+    };
+  }, []);
+
+  async function resolveConfirmation(save: boolean) {
+    if (!confirming.current?.open || !confirmation || !pending || queue.isSaving(pending.id)) return;
+    setSaveError(undefined);
+    if (save) {
+      savingConfirmation.current = true;
+      try {
+        if (!await queue.saveDocument(pending.id)) return;
+      } catch (failure) {
+        setSaveError(failure);
+        return;
+      } finally {
+        savingConfirmation.current = false;
+      }
+    }
+    const remaining = confirmation.tasks.slice(1);
+    if (remaining.length) {
+      setConfirmation({ action: confirmation.action, tasks: remaining });
+      confirming.current?.querySelector<HTMLButtonElement>("[data-cancel]")?.focus();
+    } else {
+      confirming.current?.close();
+      void perform(confirmation.action).catch(setError);
+    }
+  }
 
   async function changePreferences(persist: () => Promise<Settings | null>, optimistic?: Settings) {
     setError(null);
@@ -125,7 +211,8 @@ function App() {
             <Icon name="folder" />{t(queue.opening ? "openingVideo" : "addVideos")}
           </button>
           <button type="button" className="icon-button queue-control" aria-label={runLabel} title={runLabel}
-            disabled={stopping || (!queue.running && !queue.tasks.some((task) => task.status === "pending"))}
+            disabled={stopping || !!active?.document?.saving
+              || (!queue.running && !queue.tasks.some((task) => task.status === "pending" && !task.removing))}
             onClick={() => queue.running ? void queue.cancel().catch(setError) : void queue.start()}>
             <Icon name={queue.running ? "stop" : "play"} />
           </button>
@@ -157,8 +244,8 @@ function App() {
               min={32} max={60} onChange={setReviewSize} />
             <SubtitleReview task={selected} t={t}
               seek={(ms) => video && seek(Math.min(video.frame_count - 1, Math.max(0, Math.round(ms * video.fps / 1000))))}
-              update={(reviewId, change) => selected && queue.updateReview(selected.id, reviewId, change)}
-              select={(reviewId) => selected && queue.update(selected.id, { reviewId })} />
+              update={(attempt, change) => selected && queue.updateDocument(selected.id, attempt, change)}
+              save={() => selected ? queue.saveDocument(selected.id) : Promise.resolve(false)} />
           </div>
           {activityOpen && (
             <>
@@ -171,7 +258,8 @@ function App() {
                 }}>
                 <ExtractionQueue tasks={queue.tasks} selectedId={selected?.id} percent={percent}
                   running={queue.running} t={t} onSelect={queue.select} onConfigure={configure}
-                  onReset={queue.reset} onRemove={(id) => void queue.remove(id).catch(setError)} onReveal={reveal} />
+                  onReset={(id) => request({ kind: "reset", id })}
+                  onRemove={(id) => request({ kind: "remove", id })} onReveal={reveal} />
               </ActivityPanel>
             </>
           )}
@@ -252,6 +340,28 @@ function App() {
         ) : alert ? <button type="button" onClick={() => void refreshSettings()}>{t("retry")}</button>
           : <p className="loading" role="status">{t("loading")}</p>}
       </main>
+
+      <dialog ref={confirming} className="unsaved-dialog" aria-labelledby="unsaved-title"
+        aria-describedby="unsaved-video unsaved-prompt" onClose={() => setConfirmation(undefined)}
+        onCancel={(event) => { if (pending?.document?.saving) event.preventDefault(); }}>
+        {pending && <>
+          <h1 id="unsaved-title">{t("unsavedChanges")}</h1>
+          <p id="unsaved-video"><bdi>{pending.name}</bdi></p>
+          <p id="unsaved-prompt">{t(canSave(pending.document) || pending.document?.saving ? "saveChangesPrompt" : "discardChangesPrompt")}</p>
+          {confirmationError && <p className="review-error" role="alert">{confirmationError.title} {confirmationError.detail}</p>}
+          <form method="dialog">
+            <button type="submit" data-cancel autoFocus disabled={pending.document?.saving}>{t("cancel")}</button>
+            <button type="button" disabled={pending.document?.saving} onClick={() => void resolveConfirmation(false)}>
+              {t("discardChanges")}
+            </button>
+            {(canSave(pending.document) || pending.document?.saving) && (
+              <button type="button" disabled={pending.document?.saving} onClick={() => void resolveConfirmation(true)}>
+                {t("saveChanges")}
+              </button>
+            )}
+          </form>
+        </>}
+      </dialog>
 
       {alert && (
         <aside className="notice">

@@ -11,6 +11,8 @@ class Command(Enum):
     LOG = 2,
     MANAGE_PROCESS = 3,
     ERROR = 4,
+    SUBTITLES = 5,
+    PREPARED = 6,
 
 class SubtitleExtractorRemoteCall:
     """Run one extraction in a child process and dispatch its events on the caller's thread."""
@@ -19,16 +21,24 @@ class SubtitleExtractorRemoteCall:
         self.queue = multiprocessing.Queue()
         self.callbacks = {}
         self.output_path = None
+        self.output_digest = None
         self.process = None
+        self._review = None
 
     def start(
-        self, video_path, *, output_path=None, sub_area=None, options=None, messages=None
+        self, video_path, *, output_path=None, sub_area=None, options=None, messages=None,
+        publication_directory=None,
     ):
         if self.process is not None:
             raise RuntimeError("The extraction process has already started.")
+        if Command.PREPARED in self.callbacks:
+            self._review = multiprocessing.Queue()
         process = multiprocessing.Process(
             target=_run_extraction,
-            args=(self.queue, video_path, output_path, sub_area, options, messages),
+            args=(
+                self.queue, video_path, output_path, sub_area, options, messages,
+                Command.SUBTITLES in self.callbacks, self._review, publication_directory,
+            ),
         )
         process.start()
         self.process = process
@@ -46,7 +56,7 @@ class SubtitleExtractorRemoteCall:
             except Empty:
                 return True
             if cmd == Command.FINISH:
-                self.output_path = args[0]
+                self.output_path, self.output_digest = args
                 return True
             callback = self.callbacks.get(cmd)
             if callback:
@@ -74,6 +84,13 @@ class SubtitleExtractorRemoteCall:
             self.process.close()
             self.process = None
         self.queue.close()
+        if self._review is not None:
+            self._review.close()
+
+    def publish(self, cues):
+        if self._review is None:
+            raise RuntimeError("This extraction does not accept a subtitle document.")
+        self._review.put(cues)
 
     def register_update_progress_callback(self, callback):
         self.callbacks[Command.PROGRESS] = callback
@@ -87,6 +104,12 @@ class SubtitleExtractorRemoteCall:
     def register_error_callback(self, callback):
         self.callbacks[Command.ERROR] = callback
 
+    def register_subtitle_callback(self, callback):
+        self.callbacks[Command.SUBTITLES] = callback
+
+    def register_prepared_callback(self, callback):
+        self.callbacks[Command.PREPARED] = callback
+
     @staticmethod
     def remote_call_update_progress(queue, progress_ocr, progress_frame_extract, progress_total, isFinished, progress_post=0):
         queue.put((Command.PROGRESS, (progress_ocr, progress_frame_extract, progress_total, isFinished, progress_post,)))
@@ -96,8 +119,8 @@ class SubtitleExtractorRemoteCall:
         queue.put((Command.LOG, (*args,)))
 
     @staticmethod
-    def remote_call_finish(queue, output_path):
-        queue.put((Command.FINISH, (output_path,)))
+    def remote_call_finish(queue, output_path, digest):
+        queue.put((Command.FINISH, (output_path, digest)))
         
     @staticmethod
     def remote_call_catch_error(queue, e):
@@ -108,13 +131,34 @@ class SubtitleExtractorRemoteCall:
         queue.put((Command.MANAGE_PROCESS, (pid,)))
 
 
-def _run_extraction(queue, video_path, output_path, sub_area, options, messages):
+def _run_extraction(
+    queue, video_path, output_path, sub_area, options, messages, stream_subtitles,
+    review, publication_directory,
+):
     published_path = None
+    digest = None
     remote = SubtitleExtractorRemoteCall
     try:
         from backend.main import SubtitleExtractor
 
-        extractor = SubtitleExtractor(video_path, options=options, messages=messages)
+        def subtitles(closed, provisional):
+            queue.put((Command.SUBTITLES, (closed, provisional)))
+
+        def before_publish(path):
+            from backend.desktop_subtitles import read_review, write_extraction_review
+
+            extracted = read_review(path)["cues"]
+            queue.put((Command.PREPARED, (extracted,)))
+            return write_extraction_review(path, review.get(), extracted)
+
+        extractor = SubtitleExtractor(
+            video_path,
+            options=options,
+            messages=messages,
+            subtitle_listener=subtitles if stream_subtitles else None,
+            before_publish=before_publish if review is not None else None,
+            publication_directory=publication_directory,
+        )
         if output_path is not None:
             extractor.subtitle_output_path = output_path
         extractor.sub_area = sub_area
@@ -125,9 +169,10 @@ def _run_extraction(queue, video_path, output_path, sub_area, options, messages)
         extractor.manage_process = lambda pid: remote.remote_call_manage_process(queue, pid)
         extractor.run()
         published_path = extractor.subtitle_output_path
+        digest = extractor.subtitle_digest
     except Exception as error:
         remote.remote_call_catch_error(queue, str(error))
         raise
     finally:
-        remote.remote_call_finish(queue, published_path)
+        remote.remote_call_finish(queue, published_path, digest)
         ProcessManager.instance().terminate_all()

@@ -49,14 +49,14 @@ function QueueRow({ task, number, selected, running, percent, t, onSelect, onCon
           ref={menu.button} popoverTarget={menu.id} popoverTargetAction="toggle"><Icon name="more" /></button>
         <ContextMenu menu={menu} label={label} actions={[
           { label: t("taskOptions"), icon: "taskOptions", run: () => onConfigure(task.id),
-            disabled: task.status === "running" || task.status === "cancelling" },
+            disabled: task.removing || task.status === "running" || task.status === "cancelling" },
           { label: t("showVideoFolder"), icon: "folder", run: () => onReveal(task.id, false) },
           { label: t("showSubtitleFolder"), icon: "subtitleFile", title: task.result,
             run: () => onReveal(task.id, true), disabled: !task.result },
           { label: t("resetTask"), icon: "reset",
-            run: () => onReset(task.id), disabled: running || task.status === "pending" },
+            run: () => onReset(task.id), disabled: running || task.removing || task.status === "pending" },
           { label: t("removeVideo"), icon: "trash", run: () => onRemove(task.id),
-            disabled: running, separated: true, destructive: true },
+            disabled: running || task.removing, separated: true, destructive: true },
         ]} />
       </td>
     </tr>

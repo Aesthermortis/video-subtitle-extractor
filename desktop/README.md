@@ -42,17 +42,19 @@ its dependencies and the engine files and models.
 4. Use **Run queue** in the top toolbar to process pending tasks one at a time.
    **Stop queue** stops the batch and leaves the remaining tasks pending.
    Open **Logs** in the activity panel to see extraction messages.
-5. After extraction, select the video in **Queue** to see its published
-   subtitles. Click a row to select it or double-click it to seek to its
-   start. To edit, use **Edit text** in its context menu or press **F2**.
+5. Select the video in **Queue** to review subtitles during extraction.
+   Click a row to select it. After extraction, double-click a row to seek to
+   its start. To edit a closed row, use **Edit text** in its context menu
+   or press **F2**.
    Press **Enter** to apply, **Shift+Enter** for a new line, or **Escape**
    to cancel. Clicking away applies valid text and keeps invalid drafts
    available for correction.
 6. To remove a subtitle, use its context menu or press **Delete** on the
    selected row. Use **Undo subtitle change** or **Ctrl+Z** in the table to
-   undo an edit or removal. Use **Save SRT copy** to export the reviewed
-   subtitles to a new file.
-   Resetting or removing a task leaves its published files on disk.
+   undo an edit or removal. A successful extraction saves the SRT with the
+   edits and deletions already made. Use **Save subtitles** to update that
+   file after further edits. An asterisk by **Subtitles** marks unsaved
+   changes.
 
 ## Add an interface language
 

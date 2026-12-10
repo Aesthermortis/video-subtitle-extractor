@@ -190,18 +190,30 @@ runpy.run_module("backend.main", run_name="__main__")
                     ("fast", False),
                 ):
                     with self.subTest(mode=mode, select_area=select_area):
+                        events = []
+                        destination = workspace / f"{mode}-{select_area}.srt"
+
+                        def observe(
+                            closed,
+                            provisional,
+                            *,
+                            destination=destination,
+                            events=events,
+                        ):
+                            self.assertFalse(destination.exists())
+                            events.append((closed, provisional))
+
                         with patch.object(main, "BASE_DIR", str(backend_directory)):
                             extractor = main.SubtitleExtractor(
                                 video.as_posix(),
                                 options=ExtractionOptions(
                                     mode=mode, language="chinese_cht"
                                 ),
+                                subtitle_listener=observe,
                             )
                             if select_area:
                                 extractor.sub_area = SubtitleArea(423, 535, 42, 920)
-                            extractor.subtitle_output_path = str(
-                                workspace / f"{mode}-{select_area}.srt"
-                            )
+                            extractor.subtitle_output_path = str(destination)
                             self.assertTrue(extractor.hardware_accelerator.has_cuda())
                             registered = set(manager.processes)
                             try:
@@ -218,6 +230,19 @@ runpy.run_module("backend.main", run_name="__main__")
                         self.assertEqual(
                             [subtitle.text.replace(" ", "") for subtitle in subtitles],
                             list(SUBTITLES),
+                        )
+                        self.assertTrue(any(provisional for _, provisional in events))
+                        self.assertIsNone(events[-1][1])
+                        self.assertEqual(
+                            [cue for closed, _ in events for cue in closed],
+                            [
+                                (
+                                    subtitle.start.ordinal,
+                                    subtitle.end.ordinal,
+                                    subtitle.text,
+                                )
+                                for subtitle in subtitles
+                            ],
                         )
                         first, second = subtitles
                         self.assertTrue(

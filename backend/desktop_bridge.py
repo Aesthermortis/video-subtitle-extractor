@@ -6,6 +6,7 @@ import os
 import re
 import select
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from enum import Enum
@@ -177,7 +178,7 @@ def _subtitle_area(path: str, region):
     return SubtitleArea(ymin, ymax, xmin, xmax)
 
 
-def _cancellation_signal() -> Callable[[], bool]:
+def _control_ready() -> Callable[[], bool]:
     if sys.platform != "win32":
         return lambda: bool(select.select([sys.stdin], [], [], 0)[0])
 
@@ -196,15 +197,16 @@ def _cancellation_signal() -> Callable[[], bool]:
     ]
     peek.restype = ctypes.c_int
 
-    def pipe_closed() -> bool:
-        if peek(handle, None, 0, None, None, None):
-            return False
+    def pipe_ready() -> bool:
+        available = ctypes.c_ulong()
+        if peek(handle, None, 0, None, ctypes.byref(available), None):
+            return available.value > 0
         code = ctypes.get_last_error()
         if code in {109, 232}:  # ERROR_BROKEN_PIPE, ERROR_NO_DATA
             return True
         raise ctypes.WinError(code)
 
-    return pipe_closed
+    return pipe_ready
 
 
 def _extract(request: dict, stream: TextIO) -> dict:
@@ -225,8 +227,10 @@ def _extract(request: dict, stream: TextIO) -> dict:
     )
     messages = load_translations("en")["Main"]
 
-    cancellation_requested = _cancellation_signal()
+    control_ready = _control_ready()
     cancelled = False
+    prepared = False
+    publishing = False
     call = SubtitleExtractorRemoteCall()
     errors = []
     call.register_error_callback(errors.append)
@@ -237,7 +241,32 @@ def _extract(request: dict, stream: TextIO) -> dict:
     def progress(ocr, frames, _total, _finished, post):
         _emit(stream, {"type": "progress", "ocr": ocr, "frames": frames, "post": post})
 
+    def subtitles(closed, provisional):
+        _emit(
+            stream,
+            {
+                "type": "subtitles",
+                "closed": [
+                    {"start": start, "end": end, "text": text}
+                    for start, end, text in closed
+                ],
+                "provisional": (
+                    {"start": provisional[0], "text": provisional[1]}
+                    if provisional is not None
+                    else None
+                ),
+            },
+        )
+
+    def prepare(cues):
+        nonlocal prepared
+        prepared = True
+        _emit(stream, {"type": "prepared", "cues": cues})
+
     call.register_update_progress_callback(progress)
+    call.register_subtitle_callback(subtitles)
+    call.register_prepared_callback(prepare)
+    stage = tempfile.TemporaryDirectory(prefix=".vse-", dir=Path(output or path).parent)
     try:
         call.start(
             path,
@@ -245,31 +274,30 @@ def _extract(request: dict, stream: TextIO) -> dict:
             sub_area=region,
             options=options,
             messages=messages,
+            publication_directory=Path(stage.name),
         )
         while True:
             exit_code = call.exit_code
             if call.dispatch_pending() and exit_code is not None:
                 break
-            if cancellation_requested():
-                call.cancel()
-                cancelled = True
+            if not publishing and not cancelled and control_ready():
+                line = sys.stdin.readline()
+                if not line:
+                    call.cancel()
+                    cancelled = True
+                else:
+                    if not prepared:
+                        raise RuntimeError("The extraction is not ready to save.")
+                    call.publish(json.loads(line)["cues"])
+                    publishing = True
             time.sleep(0.04)
 
-        if call.exit_code == 0 and call.output_path:
-            from backend.desktop_subtitles import read_review
-
-            path = Path(call.output_path).absolute()
-            result = {"status": "completed", "path": str(path)}
-            try:
-                return {**result, **read_review(path)}
-            except Exception as error:
-                logging.getLogger(__name__).exception(
-                    "Could not load the published SRT"
-                )
-                return {
-                    **result,
-                    "review_error": {"code": "reviewFailed", "detail": str(error)},
-                }
+        if call.exit_code == 0 and call.output_path and call.output_digest:
+            return {
+                "status": "completed",
+                "path": str(Path(call.output_path).absolute()),
+                "source_digest": call.output_digest,
+            }
         if cancelled and not errors:
             return {"status": "cancelled"}
         raise RuntimeError(
@@ -278,7 +306,10 @@ def _extract(request: dict, stream: TextIO) -> dict:
             else "The extraction finished without publishing an SRT."
         )
     finally:
-        call.close()
+        try:
+            call.close()
+        finally:
+            stage.cleanup()
 
 
 def main() -> int:
@@ -303,15 +334,14 @@ def main() -> int:
                 raise ValueError("The selected folder is no longer available.")
             save_preferences({"Main": {"SaveDirectory": directory or ""}})
             value = _settings()
-        elif action == "export_review":
-            from backend.desktop_subtitles import export_review
+        elif action == "save_review":
+            from backend.desktop_subtitles import save_review
 
-            code = "exportFailed"
-            value = export_review(
+            code = "saveSubtitlesFailed"
+            value = save_review(
                 Path(request["source"]),
-                Path(request["destination"]),
-                request["edits"],
-                request.get("source_digest"),
+                request["cues"],
+                request["source_digest"],
             )
         elif action == "set_locale":
             code = "localeFailed"

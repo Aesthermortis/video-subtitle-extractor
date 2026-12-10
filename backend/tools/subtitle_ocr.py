@@ -15,9 +15,17 @@ import queue
 from types import SimpleNamespace
 import numpy as np
 from collections import namedtuple
+from dataclasses import dataclass
 
 
 SubtitleLine = namedtuple("SubtitleLine", "text prob coordinate overflow_area_rate rejection")
+
+
+@dataclass(frozen=True)
+class Observation:
+    key: int
+    text: str
+    timestamp_ms: int | None
 
 
 def region_overflow(coordinate, area) -> float | None:
@@ -64,14 +72,18 @@ def extract_subtitles(data, text_recogniser, img, raw_subtitles,
     boxes, recognition = dt_box_arg, rec_res_arg
     if boxes is None or recognition is None:
         if not img.size:
-            return
+            return ""
         boxes, recognition = text_recogniser.predict(img)
 
     selected_lines = []
+    selected_text = []
+    stream_subtitles = getattr(options, "STREAM_SUBTITLES", False)
     loss_list = []
     for line in classify_lines(boxes, recognition, sub_area, options, origin):
         if line.rejection is None:
             selected_lines.append(f'{data["i"]:08d}\t{line.coordinate}\t{line.text}\n')
+            if stream_subtitles:
+                selected_text.append(line.text)
         if sub_area is None:
             continue
 
@@ -91,6 +103,7 @@ def extract_subtitles(data, text_recogniser, img, raw_subtitles,
 
     raw_subtitles.extend(selected_lines)
     dump_debug_info(options, "".join(selected_lines), debug_frame, loss_list, ocr_loss_debug_path, sub_area, data)
+    return " ".join(selected_text)
 
 
 def dump_debug_info(options, line, img, loss_list, ocr_loss_debug_path, sub_area, data):
@@ -139,8 +152,12 @@ def ocr_task_consumer(ocr_queue, raw_subtitle_path, sub_area, options, progress_
             raise task
         frame_no, frame, dt_box, rec_res, origin, debug_frame, timestamp_ms = task
         data['i'] = frame_no if timestamp_ms is None else timestamp_ms
-        extract_subtitles(data, text_recogniser, frame, raw_subtitles, sub_area, options,
-                          dt_box, rec_res, ocr_loss_debug_path, origin, debug_frame)
+        text = extract_subtitles(
+            data, text_recogniser, frame, raw_subtitles, sub_area, options,
+            dt_box, rec_res, ocr_loss_debug_path, origin, debug_frame,
+        )
+        if getattr(options, "STREAM_SUBTITLES", False):
+            progress_queue.put(Observation(data["i"], text, timestamp_ms))
         processed_count += 1
         progress_queue.put((frame_no, processed_count))
     with open(raw_subtitle_path, mode='w', encoding='utf-8') as raw_subtitle_file:

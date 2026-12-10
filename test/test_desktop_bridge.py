@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from queue import Queue
+from threading import Thread
 from unittest.mock import patch
 
 from PIL import Image, ImageChops
@@ -196,7 +198,7 @@ class DesktopBridgeTests(unittest.TestCase):
 
         with (
             patch("backend.desktop_bridge.load_preferences", return_value=preferences),
-            patch("backend.desktop_bridge._cancellation_signal"),
+            patch("backend.desktop_bridge._control_ready"),
             patch.object(SubtitleExtractorRemoteCall, "start") as start,
             patch.object(SubtitleExtractorRemoteCall, "exit_code", 1),
             self.assertRaisesRegex(RuntimeError, "without publishing an SRT"),
@@ -225,100 +227,156 @@ class DesktopBridgeTests(unittest.TestCase):
                 self.assertIn("debug_no_delete_cache", reply["detail"])
         self.assertFalse((self.directory / "config" / "config.json").exists())
 
-    def test_exports_text_edits_with_original_timing_and_preserves_existing_files(self):
+    def test_saves_in_place_and_rejects_stale_or_invalid_edits(self):
         from backend.desktop_subtitles import read_review
 
         source = self.directory / "字幕.srt"
-        destination = self.directory / "revisado.srt"
         source.write_text(
             "1\n00:00:01,350 --> 00:00:02,970\n字幕\n\n"
             "2\n00:03:04,560 --> 00:03:07,890\nSecond line\n",
             encoding="utf-8",
         )
-        contents = source.read_bytes()
+        cues = [
+            {"start": 1350, "end": 2970, "text": "Título\nLínea dos"},
+            {"start": 184560, "end": 187890, "text": "Second line"},
+        ]
         request = {
-            "action": "export_review",
+            "action": "save_review",
             "source": str(source),
-            "destination": str(destination),
-            "edits": {"0": "Título\nLínea dos"},
+            "cues": cues,
             "source_digest": read_review(source)["source_digest"],
         }
         result, reply = self.request(**request)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(reply["value"], str(destination))
-        self.assertEqual(
-            read_review(destination)["cues"],
-            [
-                {"start": 1350, "end": 2970, "text": "Título\nLínea dos"},
-                {"start": 184560, "end": 187890, "text": "Second line"},
-            ],
-        )
-        saved = destination.read_bytes()
-        for existing in (source, destination):
-            with self.subTest(destination=existing):
-                result, reply = self.request(
-                    **{**request, "destination": str(existing)}
-                )
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(reply["code"], "exportFailed")
-        invalid = self.directory / "invalid.srt"
-        result, _ = self.request(
-            **{**request, "destination": str(invalid), "edits": {"0": "line\n\nline"}}
+        digest = reply["value"]
+        self.assertEqual(read_review(source), {"source_digest": digest, "cues": cues})
+        saved = source.read_bytes()
+
+        result, reply = self.request(**request)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(reply["code"], "saveSubtitlesFailed")
+        self.assertIn("SRT changed", reply["detail"])
+        result, reply = self.request(
+            **{
+                **request,
+                "source_digest": digest,
+                "cues": [{**cues[0], "text": "line\n\nline"}],
+            }
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(invalid.exists())
-        self.assertEqual(source.read_bytes(), contents)
-        self.assertEqual(destination.read_bytes(), saved)
-        self.assertEqual(list(self.directory.glob(".vse-*")), [])
+        self.assertIn("blank lines", reply["detail"])
+        self.assertEqual(source.read_bytes(), saved)
+        self.assertEqual(list(self.directory.iterdir()), [source])
 
-    def test_removal_preserves_other_cue_identities_and_rejects_a_changed_source(self):
-        from backend.desktop_subtitles import read_review
+    def test_saves_deletions_and_can_restore_them_from_the_document_on_the_next_save(
+        self,
+    ):
+        from backend.desktop_subtitles import read_review, save_review
 
         source = self.directory / "original.srt"
-        destination = self.directory / "reviewed.srt"
         source.write_text(
             "1\n00:00:01,000 --> 00:00:02,000\nFirst\n\n"
             "2\n00:00:03,000 --> 00:00:04,000\nSecond\n\n"
             "3\n00:00:05,000 --> 00:00:06,000\nThird\n",
             encoding="utf-8",
         )
-        original = source.read_bytes()
-        request = {
-            "action": "export_review",
-            "source": str(source),
-            "destination": str(destination),
-            "source_digest": read_review(source)["source_digest"],
-            "edits": {"0": None, "2": "Third, edited"},
-        }
-        result, reply = self.request(**request)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(reply["value"], str(destination))
-        self.assertEqual(
-            read_review(destination)["cues"],
-            [
-                {"start": 3000, "end": 4000, "text": "Second"},
-                {"start": 5000, "end": 6000, "text": "Third, edited"},
-            ],
-        )
-        self.assertTrue(destination.read_text(encoding="utf-8").startswith("1\n"))
-        self.assertEqual(source.read_bytes(), original)
-        empty = self.directory / "empty.srt"
-        result, _ = self.request(
-            **{
-                **request,
-                "destination": str(empty),
-                "edits": {"0": None, "1": None, "2": None},
-            }
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(empty.exists())
+        initial = read_review(source)
+        edited = [initial["cues"][1], {**initial["cues"][2], "text": "Third, edited"}]
+        digest = save_review(source, edited, initial["source_digest"])
+        self.assertEqual(read_review(source)["cues"], edited)
+        self.assertTrue(source.read_text(encoding="utf-8").startswith("1\n"))
+        digest = save_review(source, [], digest)
+        self.assertEqual(read_review(source)["cues"], [])
+        save_review(source, [initial["cues"][0], *edited], digest)
+        self.assertEqual(read_review(source)["cues"], [initial["cues"][0], *edited])
 
-        source.write_bytes(original.replace(b"First", b"Replaced"))
-        stale = self.directory / "stale.srt"
-        result, reply = self.request(**{**request, "destination": str(stale)})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("original SRT changed", reply["detail"])
-        self.assertFalse(stale.exists())
+    def test_save_rechecks_the_srt_after_staging_and_keeps_external_changes(self):
+        from backend import desktop_subtitles
+
+        source = self.directory / "episode.srt"
+        initial = "1\n00:00:01,000 --> 00:00:02,000\nFirst\n"
+        source.write_text(initial, encoding="utf-8")
+        snapshot = desktop_subtitles.read_review(source)
+        external = initial.replace("First", "External edit")
+
+        def change_source(_source, _destination):
+            source.write_text(external, encoding="utf-8")
+
+        with (
+            patch.object(
+                desktop_subtitles.shutil, "copymode", side_effect=change_source
+            ),
+            self.assertRaisesRegex(ValueError, "SRT changed"),
+        ):
+            desktop_subtitles.save_review(
+                source,
+                [{**snapshot["cues"][0], "text": "Manual"}],
+                snapshot["source_digest"],
+            )
+        self.assertEqual(source.read_text(encoding="utf-8"), external)
+        self.assertEqual(list(self.directory.iterdir()), [source])
+
+    @unittest.skipUnless(
+        sys.platform == "win32" and os.environ.get("VSE_TEST_CUDA") == "1",
+        "requires Windows and VSE_TEST_CUDA=1",
+    )
+    def test_cancellation_after_preparation_does_not_publish_or_leave_a_staged_srt(
+        self,
+    ):
+        source = self.directory / "episode.mp4"
+        write_av1_fixture(source)
+        destination = source.with_suffix(".srt")
+        request = {
+            "action": "extract",
+            "path": str(source),
+            "options": {"mode": "accurate", "language": "chinese_cht"},
+            "region": [42, 423, 920, 535],
+        }
+        with subprocess.Popen(
+            [sys.executable, "-B", "-u", "-m", "backend.desktop_bridge"],
+            cwd=self.directory,
+            env={**os.environ, "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8"},
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+        ) as worker:
+            assert worker.stdin is not None and worker.stdout is not None
+            stdout = worker.stdout
+            lines: Queue[str] = Queue()
+
+            def receive():
+                for line in stdout:
+                    lines.put(line)
+                lines.put("")
+
+            reader = Thread(target=receive, daemon=True)
+            reader.start()
+            try:
+                worker.stdin.write(json.dumps(request) + "\n")
+                worker.stdin.flush()
+                while True:
+                    event = json.loads(lines.get(timeout=40))
+                    if event["type"] in ("reply", "error", "prepared"):
+                        self.assertEqual(event["type"], "prepared", event)
+                        break
+                self.assertFalse(destination.exists())
+                self.assertTrue(list(self.directory.glob(".vse-*/subtitles.srt")))
+                worker.stdin.close()
+                replies = [
+                    json.loads(line) for line in iter(lambda: lines.get(timeout=15), "")
+                ]
+                self.assertEqual(
+                    replies[-1], {"type": "reply", "value": {"status": "cancelled"}}
+                )
+                self.assertEqual(worker.wait(timeout=10), 0)
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
+                reader.join(timeout=5)
+
+        self.assertFalse(destination.exists())
+        self.assertEqual(list(self.directory.glob(".vse-*")), [])
 
     def test_invalid_video_returns_a_protocol_error_without_diagnostics_on_stdout(self):
         result, replies = self.run_bridge(

@@ -10,7 +10,11 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from backend.extraction_options import ExtractionOptions
-from backend.tools.subtitle_timeline import SubtitleWindow, consolidate_subtitles
+from backend.tools.subtitle_timeline import (
+    SubtitleStream,
+    SubtitleWindow,
+    consolidate_subtitles,
+)
 
 
 class SubtitleTimelineTests(unittest.TestCase):
@@ -54,6 +58,57 @@ class SubtitleTimelineTests(unittest.TestCase):
         ]
         with self.assertRaisesRegex(ValueError, "60 ms overlaps.*80 ms"):
             consolidate_subtitles(windows, {1: "谢谢", 2: "谢谢", 3: "保重"})
+
+
+class SubtitleStreamTests(unittest.TestCase):
+    def test_decoded_subtitles_close_incrementally_with_the_same_timeline_as_export(
+        self,
+    ):
+        events = []
+        stream = SubtitleStream(
+            lambda *event: events.append(event), use_vsf=False, keep_empty=False
+        )
+        windows = [SubtitleWindow(i * 40, (i + 1) * 40, i + 1) for i in range(5)]
+        text = {1: "谢谢", 2: "谢谢", 3: "", 4: "谢谢", 5: "保重"}
+        stream.start(1, 0)
+        stream.observe(1, text[1], None)
+        self.assertEqual(events, [([], (0, "谢谢"))])
+        stream.add(windows[:1])
+
+        for window in windows[1:]:
+            stream.start(window.text_key, window.start_ms)
+            stream.add([window])
+            stream.observe(window.text_key, text[window.text_key], None)
+
+        closed_before_finish = [cue for closed, _ in events for cue in closed]
+        self.assertEqual(closed_before_finish, [(0, 80, "谢谢"), (120, 160, "谢谢")])
+        self.assertEqual(events[-1][1], (160, "保重"))
+        stream.finish()
+        self.assertEqual(events[-1], ([(160, 200, "保重")], None))
+        self.assertEqual(
+            [cue for closed, _ in events for cue in closed],
+            consolidate_subtitles(windows, text),
+        )
+
+    def test_vsf_observations_wait_for_verified_windows_and_stay_ordered(self):
+        events = []
+        stream = SubtitleStream(
+            lambda *event: events.append(event), use_vsf=True, keep_empty=True
+        )
+        stream.observe(100, "谢谢", 100)
+        stream.observe(0, "谢谢", 0)
+        self.assertEqual(events, [([], (100, "谢谢"))])
+        windows = [
+            SubtitleWindow(0, 99, 0),
+            SubtitleWindow(100, 199, 100),
+            SubtitleWindow(200, 299, 200),
+        ]
+        stream.add(windows)
+        self.assertEqual(len(events), 1)
+        stream.observe(200, "", 200)
+        self.assertEqual(events[-1], ([(0, 199, "谢谢")], None))
+        stream.finish()
+        self.assertEqual(events[-1], ([(200, 299, "")], None))
 
 
 class ExtractionIntegrityTests(unittest.TestCase):
@@ -750,6 +805,74 @@ class ExtractionIntegrityTests(unittest.TestCase):
         self.assertFalse(self.destination.exists())
         self.assertEqual(set(self.directory.iterdir()), {timings, raw_path})
 
+    def test_bilingual_segmentation_preserves_live_cue_identity_for_review(self):
+        from backend.desktop_subtitles import read_review, write_extraction_review
+
+        self.set_options(word_segmentation=True, language="chinese_cht")
+        raw_path = self.directory / "raw.txt"
+        self.extractor.raw_subtitle_path = raw_path
+        texts = [
+            "你好 thisisatest",
+            "我们继续 wewillcontinuetoday",
+            "我是 Herewegoagain",
+        ]
+        windows = [SubtitleWindow(i * 1000, i * 1000 + 800, i) for i in range(3)]
+        raw_path.write_text(
+            "".join(f"{i}\t(1, 2, 1, 2)\t{text}\n" for i, text in enumerate(texts)),
+            encoding="utf-8",
+        )
+        self.extractor.subtitle_windows = windows
+        live = []
+        stream = SubtitleStream(
+            lambda closed, _provisional: live.extend(closed),
+            use_vsf=False,
+            keep_empty=False,
+        )
+        stream.add(windows)
+        for window, text in zip(windows, texts, strict=True):
+            stream.start(window.text_key, window.start_ms)
+            stream.observe(window.text_key, text, None)
+
+        self.assertEqual([cue[2] for cue in live], texts[:2])
+        self.assertFalse(self.destination.exists())
+        stream.finish()
+
+        def before_publish(staged):
+            self.assertEqual(self.destination.read_bytes(), b"preexisting SRT")
+            self.assertFalse(self.destination.with_stem("episode (2)").exists())
+            canonical = read_review(staged)["cues"]
+            self.assertEqual(
+                [(cue["start"], cue["end"]) for cue in canonical],
+                [(start, end) for start, end, _ in live],
+            )
+            self.assertEqual(
+                [cue["text"] for cue in canonical],
+                [
+                    "你好 this is a test",
+                    "我们继续 we will continue today",
+                    "我是 Here we go again",
+                ],
+            )
+            edited = [
+                {**canonical[0], "text": "你好 My manual correction"},
+                canonical[2],
+            ]
+            return write_extraction_review(staged, edited, canonical)
+
+        self.destination.write_bytes(b"preexisting SRT")
+        self.extractor.before_publish = before_publish
+        self.extractor._publish_subtitle_files()
+        self.assertEqual(self.destination.read_bytes(), b"preexisting SRT")
+        published = read_review(self.destination.with_stem("episode (2)"))
+        self.assertEqual(published["source_digest"], self.extractor.subtitle_digest)
+        self.assertEqual(
+            published["cues"],
+            [
+                {"start": 0, "end": 800, "text": "你好 My manual correction"},
+                {"start": 2000, "end": 2800, "text": "我是 Here we go again"},
+            ],
+        )
+
     def test_export_preserves_single_frame_and_progressive_text(self):
         raw_path = self.directory / "raw.txt"
         original_rows = "1\t(1, 2, 1, 2)\t逐步出 \r\n2\t(1, 2, 1, 2)\t逐步出现\r\n2\t(1, 2, 3, 4)\t示例\r\n"
@@ -809,7 +932,7 @@ class ExtractionIntegrityTests(unittest.TestCase):
         with patch.object(rpc.multiprocessing, "Queue", Queue):
             call = rpc.SubtitleExtractorRemoteCall()
         result = str(self.destination.with_stem("episode (2)"))
-        call.remote_call_finish(call.queue, result)
+        call.remote_call_finish(call.queue, result, None)
         self.assertTrue(call.dispatch_pending())
         self.assertEqual(call.output_path, result)
 

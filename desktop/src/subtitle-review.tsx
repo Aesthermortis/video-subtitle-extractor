@@ -1,19 +1,19 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { ContextMenu, useContextMenu } from "./context-menu";
-import { exportReview } from "./engine";
 import type { CueEdits } from "./engine";
 import { Icon } from "./icon";
 import { describeError } from "./localization";
 import type { Translate } from "./localization";
-import { Select } from "./select";
-import type { Review, Task } from "./use-queue";
+import { canSave, editCue, hasUnsavedChanges, settleDraft, withCueEdit } from "./subtitle-document";
+import type { SubtitleDocument } from "./subtitle-document";
+import type { Task } from "./use-queue";
 
 type Props = {
   task?: Task;
   t: Translate;
   seek: (ms: number) => void;
-  update: (reviewId: number, change: (review: Review) => Review) => void;
-  select: (reviewId: number) => void;
+  update: (attempt: number, change: (document: SubtitleDocument) => SubtitleDocument) => void;
+  save: () => Promise<boolean>;
 };
 
 function timestamp(ms: number) {
@@ -22,48 +22,36 @@ function timestamp(ms: number) {
   return whole.map((unit) => String(unit).padStart(2, "0")).join(":") + "." + String(ms % 1000).padStart(3, "0");
 }
 
-function withCueEdit(edits: CueEdits, cueId: number, value: CueEdits[number]) {
-  const next = { ...edits };
-  if (value === undefined) {
-    delete next[cueId];
-  } else {
-    next[cueId] = value;
-  }
-  return next;
-}
-
 export function SubtitleReview({ task, t, ...actions }: Props) {
-  const review = task?.reviews.find((item) => item.id === task.reviewId);
+  const review = task?.document;
   return (
     <section className="review" id="review" aria-labelledby="review-title">
       {task && review ? (
         <ReviewDocument key={review.id} task={task} review={review} t={t} {...actions} />
       ) : (
-        <>
-          <header><h2 id="review-title">{t("subtitles")}</h2></header>
-          <p className="review-placeholder" role="status">{t(task?.reviewError ? "reviewFailed" : "reviewEmpty")}</p>
-        </>
+        <header><h2 id="review-title">{t("subtitles")}</h2></header>
       )}
     </section>
   );
 }
 
-function ReviewDocument({ task, review, t, seek, update, select }: Omit<Props, "task"> & { task: Task; review: Review }) {
+function ReviewDocument({ task, review, t, seek, update, save }: Omit<Props, "task"> & { task: Task; review: SubtitleDocument }) {
   const [selected, setSelected] = useState<number>();
   const [editingId, setEditingId] = useState<number>();
   const [menuTarget, setMenuTarget] = useState<{ cueId: number; point?: { x: number; y: number } }>();
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState<string>();
   const [error, setError] = useState<unknown>();
   const list = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
+  const editStart = useRef("");
   const composing = useRef(false);
+  const compositionEnd = useRef<number | undefined>(undefined);
   const restoreFocus = useRef(false);
   const menu = useContextMenu();
   const visible = review.cues.map((cue, cueId) => ({ cue, cueId })).filter(({ cueId }) => review.edits[cueId] !== null);
   const selectedNumber = visible.findIndex(({ cueId }) => cueId === selected) + 1;
   const lastChange = review.history.at(-1);
-  const hasInvalidDraft = visible.some(({ cueId }) => Object.hasOwn(review.invalidDrafts, cueId));
+  const busy = review.saving || task.removing;
+  const dirty = hasUnsavedChanges(review);
   const canSeek = !!task.preview && task.status !== "running" && task.status !== "cancelling";
   const described = error == null ? null : describeError(error, t);
 
@@ -72,9 +60,16 @@ function ReviewDocument({ task, review, t, seek, update, select }: Omit<Props, "
   }
 
   useLayoutEffect(() => {
-    if (editingId !== undefined) {
-      editor.current?.focus();
+    if (editingId === undefined) {
+      return;
     }
+    editor.current?.focus();
+    return () => {
+      if (composing.current && compositionEnd.current === undefined) {
+        composing.current = false;
+        update(review.id, (current) => settleDraft({ ...current, composing: false }));
+      }
+    };
   }, [editingId]);
 
   useLayoutEffect(() => {
@@ -93,32 +88,12 @@ function ReviewDocument({ task, review, t, seek, update, select }: Omit<Props, "
   });
 
   function changeCue(cueId: number, value: string | null | undefined) {
-    setSaved(undefined);
     setError(undefined);
-    update(review.id, (current) => {
-      const invalidDrafts = { ...current.invalidDrafts };
-      if (value !== null) {
-        delete invalidDrafts[cueId];
-      }
-      if (value === undefined) {
-        return { ...current, invalidDrafts };
-      }
-      const previous = current.edits[cueId];
-      const next = value === current.cues[cueId].text ? undefined : value;
-      if (previous === next) {
-        return { ...current, invalidDrafts };
-      }
-      return {
-        ...current,
-        invalidDrafts,
-        edits: withCueEdit(current.edits, cueId, next),
-        history: [...current.history, { cueId, previous }],
-      };
-    });
+    update(review.id, (current) => editCue(current, cueId, value));
   }
 
   function beginEdit(cueId: number) {
-    if (saving) {
+    if (busy || composing.current) {
       return;
     }
     if (cueId === editingId && editor.current) {
@@ -126,6 +101,7 @@ function ReviewDocument({ task, review, t, seek, update, select }: Omit<Props, "
       return;
     }
     editor.current?.blur();
+    editStart.current = review.invalidDrafts[cueId] ?? review.edits[cueId] ?? review.cues[cueId].text;
     setSelected(cueId);
     setEditingId(cueId);
   }
@@ -138,23 +114,24 @@ function ReviewDocument({ task, review, t, seek, update, select }: Omit<Props, "
     const committed = review.edits[cueId] ?? review.cues[cueId].text;
     const text = input.value === committed ? committed : input.value.trimEnd();
     const valid = text === committed || (!!text && text.split("\n").every((line) => !!line.trim()));
+    const changed = input.value !== editStart.current;
     const hadInvalidDraft = Object.hasOwn(review.invalidDrafts, cueId);
 
     if (intent === "cancel") {
-      if (hadInvalidDraft) {
+      if (changed || hadInvalidDraft) {
         changeCue(cueId, undefined);
       }
-    } else if (valid) {
-      if (text !== committed || hadInvalidDraft) {
+    } else if (changed || hadInvalidDraft) {
+      if (valid) {
         changeCue(cueId, text);
-      }
-    } else {
-      update(review.id, (current) => ({
-        ...current,
-        invalidDrafts: { ...current.invalidDrafts, [cueId]: input.value },
-      }));
-      if (intent === "confirm") {
-        return;
+      } else {
+        update(review.id, (current) => ({
+          ...current, draft: undefined,
+          invalidDrafts: { ...current.invalidDrafts, [cueId]: input.value },
+        }));
+        if (intent === "confirm") {
+          return;
+        }
       }
     }
 
@@ -166,8 +143,31 @@ function ReviewDocument({ task, review, t, seek, update, select }: Omit<Props, "
     setEditingId(undefined);
   }
 
+  function finishComposition(input: HTMLTextAreaElement, cueId: number) {
+    const initialText = editStart.current;
+    // Let the browser apply the final input before passing the draft to publication.
+    compositionEnd.current = window.setTimeout(() => {
+      compositionEnd.current = undefined;
+      composing.current = false;
+      const text = input.value;
+      const focused = document.activeElement === input;
+      update(review.id, (current) => {
+        const next = {
+          ...current,
+          composing: false,
+          draft: text === initialText ? undefined : { cueId, text },
+        };
+        return focused ? next : settleDraft(next);
+      });
+      if (!focused && editor.current === input) {
+        editor.current = null;
+        setEditingId(undefined);
+      }
+    }, 0);
+  }
+
   function removeCue(cueId: number) {
-    if (saving) {
+    if (busy || composing.current) {
       return;
     }
     const position = visible.findIndex((entry) => entry.cueId === cueId);
@@ -177,10 +177,9 @@ function ReviewDocument({ task, review, t, seek, update, select }: Omit<Props, "
   }
 
   function undo() {
-    if (!lastChange || saving) {
+    if (!lastChange || busy || composing.current) {
       return;
     }
-    setSaved(undefined);
     setError(undefined);
     setSelected(lastChange.cueId);
     restoreFocus.current = true;
@@ -192,7 +191,7 @@ function ReviewDocument({ task, review, t, seek, update, select }: Omit<Props, "
   }
 
   function openCueMenu(cueId: number, point?: { x: number; y: number }) {
-    if (saving) {
+    if (busy || composing.current) {
       return;
     }
     editor.current?.blur();
@@ -200,44 +199,31 @@ function ReviewDocument({ task, review, t, seek, update, select }: Omit<Props, "
     setMenuTarget({ cueId, point });
   }
 
-  async function save() {
-    if (editor.current || hasInvalidDraft) {
+  function saveChanges() {
+    if (editor.current) {
       return;
     }
-    setSaving(true);
-    setSaved(undefined);
     setError(undefined);
-    try {
-      const result = await exportReview(task.id, review.path, review.sourceDigest, review.edits, t("subtitleFiles"));
-      setSaved(result ?? undefined);
-    } catch (failure) {
-      setError(failure);
-    } finally {
-      setSaving(false);
-    }
+    void save().catch(setError);
   }
 
   return (
     <>
       <header className="review-header">
-        <h2 id="review-title">{t("subtitles")}</h2>
-        {task.reviews.length > 1 && <Select className="review-version" aria-label={t("subtitleVersion")}
-          value={review.id} disabled={saving} onChange={(event) => select(Number(event.currentTarget.value))}>
-          {task.reviews.map((version) => <option key={version.id} value={version.id}>
-            {version.path.split(/[\\/]/).pop()}
-          </option>)}
-        </Select>}
+        <h2 id="review-title">{t("subtitles")}{dirty && <>
+          <span aria-hidden="true">*</span><span className="visually-hidden"> {t("unsavedChanges")}</span>
+        </>}</h2>
         <div className="review-actions">
           <button type="button" className="icon-button" aria-label={t("undoCueChange")} title={t("undoCueChange")}
-            disabled={!lastChange || saving} onClick={undo}><Icon name="undo" /></button>
-          <button type="button" className="icon-button" aria-label={t("saveReviewed")} title={t("saveReviewed")}
-            onClick={() => void save()} disabled={saving || hasInvalidDraft || !visible.length}><Icon name="save" /></button>
+            disabled={!lastChange || busy} onClick={undo}><Icon name="undo" /></button>
+          <button type="button" className="icon-button" aria-label={t("saveSubtitles")} title={t("saveSubtitles")}
+            onClick={saveChanges} disabled={busy || !canSave(review)}><Icon name="save" /></button>
         </div>
       </header>
       <div className="review-document">
         <div className="cue-list" ref={list} tabIndex={0} role="region" aria-labelledby="review-title"
           onKeyDown={(event) => {
-            if (saving || (event.target as Element).closest('textarea, [role="menu"]')) {
+            if (busy || (event.target as Element).closest('textarea, [role="menu"]')) {
               return;
             }
             if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "z" && lastChange) {
@@ -295,21 +281,31 @@ function ReviewDocument({ task, review, t, seek, update, select }: Omit<Props, "
                   <td><bdi className="cue-time">{timestamp(cue.end)}</bdi></td>
                   <td>
                     {editingId === cueId ? (
-                      <textarea className="cue-input" ref={editor} rows={1} dir="auto" defaultValue={text}
+                      <textarea className="cue-input" ref={editor} rows={1} dir="auto" defaultValue={editStart.current} disabled={busy}
                         aria-label={t("editCue", { number: index + 1 })} aria-invalid={!!errorId || undefined}
                         aria-describedby={errorId}
+                        onChange={(event) => {
+                          if (composing.current) {
+                            return;
+                          }
+                          const text = event.currentTarget.value;
+                          update(review.id, (current) => ({
+                            ...current,
+                            draft: text === editStart.current ? undefined : { cueId, text },
+                          }));
+                        }}
                         onBlur={(event) => {
                           if (!composing.current) {
                             finishEdit(event.currentTarget, "blur");
                           }
                         }}
-                        onCompositionStart={() => { composing.current = true; }}
-                        onCompositionEnd={(event) => {
-                          composing.current = false;
-                          if (document.activeElement !== event.currentTarget) {
-                            finishEdit(event.currentTarget, "blur");
-                          }
+                        onCompositionStart={() => {
+                          window.clearTimeout(compositionEnd.current);
+                          compositionEnd.current = undefined;
+                          composing.current = true;
+                          update(review.id, (current) => ({ ...current, composing: true }));
                         }}
+                        onCompositionEnd={(event) => finishComposition(event.currentTarget, cueId)}
                         onKeyDown={(event) => {
                           if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
                             return;
@@ -332,9 +328,20 @@ function ReviewDocument({ task, review, t, seek, update, select }: Omit<Props, "
                   </td>
                 </tr>
               );
-            })}</tbody>
+            })}
+              {review.state === "live" && review.provisional && (
+                <tr className="cue-provisional">
+                  <td />
+                  <td><bdi className="cue-time">{timestamp(review.provisional.start)}</bdi></td>
+                  <td />
+                  <td><div className="cue-text" dir="auto">{review.provisional.text}</div></td>
+                </tr>
+              )}
+            </tbody>
           </table>
-          {!visible.length && <p className="panel-empty" role="status">{t("reviewNoCues")}</p>}
+          {!visible.length && review.history.length > 0 && (
+            <p className="panel-empty" role="status">{t("reviewNoCues")}</p>
+          )}
           <ContextMenu menu={menu} label={selectedNumber ? t("cueActions", { number: selectedNumber }) : t("subtitles")}
             actions={selected === undefined ? [] : [
             { label: t("editCueText"), icon: "edit", shortcut: { label: "F2", keys: "F2" }, run: () => beginEdit(selected) },
@@ -343,7 +350,6 @@ function ReviewDocument({ task, review, t, seek, update, select }: Omit<Props, "
           ]} />
         </div>
         {described && <p className="review-message review-error" role="alert">{described.title} {described.detail}</p>}
-        {saved && <p className="review-message" role="status" title={saved}>{t("exportedReview")}</p>}
       </div>
     </>
   );

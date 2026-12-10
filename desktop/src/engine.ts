@@ -56,14 +56,19 @@ export type Progress = {
 };
 
 export type Cue = { start: number; end: number; text: string };
+export type ProvisionalCue = Omit<Cue, "end">;
+export type SubtitleEvent = {
+  type: "subtitles";
+  closed: Cue[];
+  provisional: ProvisionalCue | null;
+};
 export type CueEdits = Partial<Record<number, string | null>>;
-export type ExtractionEvent = Progress | { type: "log"; message: string };
+export type ExtractionEvent = Progress | SubtitleEvent
+  | { type: "prepared"; cues: Cue[] }
+  | { type: "log"; message: string };
 
 export type Result =
-  | ({ status: "completed"; path: string } & (
-    { cues: Cue[]; source_digest: string; review_error?: never } |
-    { cues?: never; source_digest?: never; review_error: unknown }
-  ))
+  | { status: "completed"; path: string; source_digest: string }
   | { status: "cancelled" };
 
 export const loadSettings = () => invoke<Settings>("extraction_settings");
@@ -72,8 +77,10 @@ export const loadLocales = () => invoke<unknown[]>("load_locales");
 export const saveLocale = (locale: string) => invoke<string>("set_locale", { locale });
 export const saveDefaults = (options: Partial<Options>) => invoke<Settings>("save_defaults", { options });
 export const setOutputDirectory = (choose: boolean) => invoke<Settings | null>("set_output_directory", { choose });
-export const exportReview = (id: number, source: string, sourceDigest: string, edits: CueEdits, fileTypeLabel: string) =>
-  invoke<string | null>("export_review", { id, source, sourceDigest, edits, fileTypeLabel });
+export const saveReview = (id: number, sourceDigest: string, cues: Cue[]) =>
+  invoke<string>("save_review", { id, sourceDigest, cues });
+export const publishExtraction = (id: number, attempt: number, cues: Cue[]) =>
+  invoke<void>("publish_extraction", { id, attempt, cues });
 export const previewFrame = (id: number, frame: number) => invoke<Preview>("preview_frame", { id, frame });
 export const previewDimensions = (id: number) => invoke<{ width: number; height: number }>("preview_dimensions", { id });
 export const cancelExtraction = (id: number, attempt: number) => invoke<void>("cancel_extraction", { id, attempt });

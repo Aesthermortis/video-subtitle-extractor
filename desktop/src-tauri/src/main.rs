@@ -82,7 +82,7 @@ struct Session {
 struct Video {
     path: PathBuf,
     identity: PathBuf,
-    outputs: Vec<PathBuf>,
+    output: Option<PathBuf>,
 }
 
 struct Extraction {
@@ -191,10 +191,14 @@ fn read_events(output: impl BufRead, events: Option<&Channel<Value>>) -> Desktop
                     "detail": event["detail"],
                 }));
             }
-            Some("progress" | "log") => {
+            Some("progress" | "log" | "subtitles") => {
                 if let Some(channel) = events {
                     let _ = channel.send(event);
                 }
+            }
+            Some("prepared") => {
+                let channel = events.ok_or_else(|| problem("engineFailed"))?;
+                channel.send(event).map_err(failure)?;
             }
             _ => return Err(failure("Unexpected message from the extraction engine.")),
         }
@@ -345,7 +349,7 @@ async fn open_videos(
                 Video {
                     path,
                     identity,
-                    outputs: Vec::new(),
+                    output: None,
                 },
             );
         }
@@ -441,10 +445,36 @@ async fn extract(
                 .as_str()
                 .ok_or_else(|| failure("The engine did not provide the published SRT path."))?;
             if let Some(video) = state.videos.get_mut(&id) {
-                video.outputs.push(PathBuf::from(path));
+                video.output = Some(PathBuf::from(path));
             }
         }
         Ok(value)
+    })
+    .await
+    .map_err(failure)?
+}
+
+#[tauri::command]
+async fn publish_extraction(
+    id: u32,
+    attempt: u64,
+    cues: Value,
+    desktop: State<'_, Desktop>,
+) -> DesktopResult<()> {
+    let session = desktop.session.clone();
+    spawn_blocking(move || {
+        let mut input = session
+            .lock()
+            .map_err(failure)?
+            .active
+            .as_mut()
+            .filter(|active| active.video_id == id && active.attempt == attempt)
+            .and_then(|active| active.input.take())
+            .ok_or_else(|| problem("extractionFailed"))?;
+        let document = json!({ "cues": cues });
+        writeln!(input, "{document}")
+            .and_then(|_| input.flush())
+            .map_err(failure)
     })
     .await
     .map_err(failure)?
@@ -513,7 +543,7 @@ fn reveal_file(
         "videoMissing"
     };
     let path = if subtitle {
-        video.outputs.last()
+        video.output.as_ref()
     } else {
         Some(&video.path)
     }
@@ -527,48 +557,23 @@ fn reveal_file(
 }
 
 #[tauri::command]
-async fn export_review(
-    app: AppHandle,
+async fn save_review(
     desktop: State<'_, Desktop>,
     id: u32,
-    source: PathBuf,
     source_digest: String,
-    edits: Value,
-    file_type_label: String,
-) -> DesktopResult<Option<Value>> {
+    cues: Value,
+) -> DesktopResult<Value> {
     let session = desktop.session.clone();
     spawn_blocking(move || {
         let state = session.lock().map_err(failure)?;
         let video = state.videos.get(&id).ok_or_else(|| problem("noVideo"))?;
-        if !video.outputs.contains(&source) {
-            return Err(problem("reviewFailed"));
-        }
-        drop(state);
-        let folder = source.parent().ok_or_else(|| problem("exportFailed"))?;
-        let stem = source.file_stem().ok_or_else(|| problem("exportFailed"))?;
-        let name = format!("{}.reviewed.srt", stem.to_string_lossy());
-        let Some(chosen) = app
-            .dialog()
-            .file()
-            .set_directory(folder)
-            .set_file_name(name)
-            .add_filter(file_type_label, &["srt"])
-            .blocking_save_file()
-        else {
-            return Ok(None);
-        };
-        let mut destination = chosen.into_path().map_err(failure)?;
-        if destination.extension().is_none() {
-            destination.set_extension("srt");
-        }
+        let source = video.output.as_ref().ok_or_else(|| problem("reviewFailed"))?;
         query(json!({
-            "action": "export_review",
+            "action": "save_review",
             "source": source,
             "source_digest": source_digest,
-            "destination": destination,
-            "edits": edits
+            "cues": cues
         }))
-        .map(Some)
     })
     .await
     .map_err(failure)?
@@ -593,10 +598,11 @@ fn main() {
             preview_frame,
             preview_dimensions,
             extract,
+            publish_extraction,
             cancel_extraction,
             remove_video,
             reveal_file,
-            export_review
+            save_review
         ])
         .run(tauri::generate_context!())
         .expect("could not run Video Subtitle Extractor");

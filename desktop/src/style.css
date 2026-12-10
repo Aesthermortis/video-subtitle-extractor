@@ -358,7 +358,7 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
   color: var(--teal);
 }
 .folder-actions { display: flex; justify-content: end; flex-wrap: wrap; gap: 5px; }
-.task-dialog {
+.task-dialog, .unsaved-dialog {
   width: min(630px, calc(100% - 32px));
   max-height: calc(100% - 48px);
   border: 1px solid var(--line);
@@ -367,7 +367,13 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
   color: inherit;
   padding: 14px 18px;
 }
-.task-dialog::backdrop { background: #0008; }
+.task-dialog::backdrop, .unsaved-dialog::backdrop { background: #0008; }
+.unsaved-dialog:modal { overscroll-behavior: contain; }
+.unsaved-dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
+.unsaved-dialog { width: min(420px, calc(100% - 32px)); }
+.unsaved-dialog h1 { margin: 0; font-size: 15px; }
+.unsaved-dialog p { margin-block-start: 8px; overflow-wrap: anywhere; }
+.unsaved-dialog form { display: flex; justify-content: end; flex-wrap: wrap; gap: 6px; margin-block-start: 16px; }
 .task-dialog header { display: flex; justify-content: space-between; gap: 10px; padding-bottom: 8px; }
 .task-dialog header p { color: var(--muted); font-size: 12px; margin-top: 3px; overflow-wrap: anywhere; }
 .switch {
@@ -492,13 +498,7 @@ select:hover:not(:disabled), input[type="number"]:hover:not(:disabled) { border-
   gap: 4px;
   margin-inline-start: auto;
 }
-.review-placeholder { align-self: center; justify-self: center; max-width: 250px; padding: 12px; color: var(--muted); text-align: center; font-size: 13px; }
 .review-document { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.review-version {
-  flex: 1 1 0;
-  min-inline-size: 52px;
-  max-inline-size: 230px;
-}
 .cue-list { flex: 1; min-height: 0; overflow: auto; }
 .cue-list table {
   width: 100%;
@@ -554,6 +554,7 @@ select:hover:not(:disabled), input[type="number"]:hover:not(:disabled) { border-
   background: transparent;
   border-color: transparent;
 }
+.cue-provisional .cue-text { color: var(--muted); border: 1px solid transparent; }
 .cue-text[data-edited] { color: var(--teal); box-shadow: inset 2px 0 var(--teal); }
 .cue-input {
   field-sizing: content;
