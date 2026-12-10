@@ -21,13 +21,9 @@ from backend.tools.constant import SubtitleArea, VideoSubFinderDecoder
 
 # 项目版本号
 VERSION = "2.2.0"
-PROJECT_HOME_URL = "https://github.com/YaoFANGUK/video-subtitle-extractor"
+PROJECT_HOME_URL = "https://github.com/Aesthermortis/video-subtitle-extractor"
 PROJECT_ISSUES_URL = PROJECT_HOME_URL + "/issues"
-PROJECT_RELEASES_URL = PROJECT_HOME_URL + "/releases"
-PROJECT_UPDATE_URLS = [
-    "https://api.github.com/repos/YaoFANGUK/video-subtitle-extractor/releases/latest",
-    "https://accelerate.xdow.net/api/repos/YaoFANGUK/video-subtitle-extractor/releases/latest",
-] 
+UPSTREAM_PROJECT_URL = "https://github.com/YaoFANGUK/video-subtitle-extractor"
 # 硬件加速选项开关
 _DEFAULTS = ExtractionOptions()
 HARDWARD_ACCELERATION_OPTION = _DEFAULTS.hardware_acceleration
@@ -84,8 +80,6 @@ class Config(QConfig):
     wordSegmentation = ConfigItem("Main", "WordSegmentation", _DEFAULTS.word_segmentation, BoolValidator())
     # 是否使用硬件加速
     hardwareAcceleration = ConfigItem("Main", "HardwareAcceleration", HARDWARD_ACCELERATION_OPTION, BoolValidator())
-    # 启动时检查应用更新
-    checkUpdateOnStartup = ConfigItem("Main", "CheckUpdateOnStartup", True, BoolValidator())
     # 视频保存目录
     saveDirectory = ConfigItem("Main", "SaveDirectory", "", ConfigValidator())
     # VideoSubFinder CPU核心数

@@ -60,11 +60,11 @@ Key features:
 
 - If an older prebuilt release cannot open a path with spaces or non-ASCII characters, try a short ASCII path.
 
-- Download the compressed package, extract it, and run directly. For the source checkout, use the [uv setup](#run-from-source-with-uv).
+- Run this fork from source using the [uv setup](#run-from-source-with-uv). To update a source checkout, pull from this fork with Git and rerun `uv sync --locked` with the same runtime group. For packaged builds, get updates from the channel you installed them from.
 
-**Download**: <a href="https://github.com/YaoFANGUK/video-subtitle-extractor/releases"> Release </a>
+[Original project](https://github.com/YaoFANGUK/video-subtitle-extractor) · [Original project's packaged releases](https://github.com/YaoFANGUK/video-subtitle-extractor/releases)
 
-> **Please submit any improvement suggestions in ISSUES and DISCUSSIONS**
+> **Send feedback about this fork through its [Issues](https://github.com/Aesthermortis/video-subtitle-extractor/issues).**
 
 > NVIDIA provides a list of compute capabilities for each GPU model. You can refer to [CUDA GPUs](https://developer.nvidia.com/cuda-gpus) to check which CUDA version is suitable for your GPU.
 

@@ -59,11 +59,11 @@ Video-subtitle-extractor (VSE) 是一款将视频中的硬字幕提取为外挂�
 
 - 如果旧版预编译程序无法打开含空格或非 ASCII 字符的路径，可以尝试使用简短的 ASCII 路径。
 
-- 下载并解压压缩包后即可运行。使用源码时请参见[通过 uv 运行源码](#通过-uv-运行源码)。
+- 运行此分支请参见[通过 uv 运行源码](#通过-uv-运行源码)。更新源码时，先用 Git 拉取此分支的变更，再使用原运行环境组执行 `uv sync --locked`。预编译版本通过安装时所用的发布渠道更新。
 
-**下载地址**：<a href="https://github.com/YaoFANGUK/video-subtitle-extractor/releases"> Release </a>
+[原项目](https://github.com/YaoFANGUK/video-subtitle-extractor) · [原项目的预编译版本](https://github.com/YaoFANGUK/video-subtitle-extractor/releases)
 
-> **有任何改进意见请在ISSUES和DISCUSSION中提出**
+> **如对此分支有反馈，请在其 [Issues](https://github.com/Aesthermortis/video-subtitle-extractor/issues) 中提出。**
 
 > NVIDIA官方提供了各GPU型号的计算能力列表，您可以参考链接: [CUDA GPUs](https://developer.nvidia.com/cuda-gpus) 查看你的GPU适合哪个CUDA版本
 

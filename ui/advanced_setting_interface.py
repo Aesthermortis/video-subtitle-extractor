@@ -8,11 +8,8 @@ from PySide6.QtWidgets import QFileDialog
 from qfluentwidgets import (ScrollArea, ExpandLayout, CardWidget, SubtitleLabel,
                            FluentIcon, NavigationWidget, NavigationItemPosition,
                            SettingCardGroup, RangeSettingCard, SwitchSettingCard,
-                           HyperlinkCard, PrimaryPushSettingCard, ComboBoxSettingCard, PushSettingCard,
-                           MessageBox)
-from backend.config import config, tr, VERSION, PROJECT_HOME_URL, PROJECT_ISSUES_URL, PROJECT_RELEASES_URL
-from backend.tools.version_service import VersionService
-from backend.tools.concurrent import TaskExecutor
+                           HyperlinkCard, PrimaryPushSettingCard, ComboBoxSettingCard, PushSettingCard)
+from backend.config import config, tr, VERSION, PROJECT_HOME_URL, PROJECT_ISSUES_URL, UPSTREAM_PROJECT_URL
 from backend.tools.constant import VideoSubFinderDecoder
 
 class AdvancedSettingInterface(ScrollArea):
@@ -21,7 +18,6 @@ class AdvancedSettingInterface(ScrollArea):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.parent = parent
-        self.version_manager = VersionService()
         self.__initWidget()
 
     def __initWidget(self):
@@ -56,7 +52,6 @@ class AdvancedSettingInterface(ScrollArea):
         self.advanced_group.addSettingCard(self.drop_score)
         self.advanced_group.addSettingCard(self.subtitle_area_deviation_rate)
         self.advanced_group.addSettingCard(self.save_directory)
-        self.advanced_group.addSettingCard(self.check_update_on_startup)
         self.expandLayout.addWidget(self.advanced_group)
 
         self.video_sub_finder_group.addSettingCard(self.video_sub_finder_cpu_cores)
@@ -184,14 +179,6 @@ class AdvancedSettingInterface(ScrollArea):
             parent=self.advanced_group
         )
         self.save_directory.clicked.connect(self.choose_save_directory)
-        # 启动时检查应用更新
-        self.check_update_on_startup = SwitchSettingCard(
-            configItem=config.checkUpdateOnStartup,
-            icon=FluentIcon.UPDATE,
-            title=tr["Setting"]["CheckUpdateOnStartup"],
-            content=tr["Setting"]["CheckUpdateOnStartupDesc"],
-            parent=self.advanced_group
-        )
         # VideoSubFinder CPU核心数
         self.video_sub_finder_cpu_cores = RangeSettingCard(
             configItem=config.videoSubFinderCpuCores,
@@ -245,14 +232,14 @@ class AdvancedSettingInterface(ScrollArea):
             QtCore.QUrl(PROJECT_ISSUES_URL)
         ))
         # 添加版权信息
-        self.copyright = PrimaryPushSettingCard(
-            text=tr["Setting"]["CopyrightButton"],
-            icon=FluentIcon.MAIL,
+        self.copyright = HyperlinkCard(
+            url=UPSTREAM_PROJECT_URL,
+            text=tr["Setting"]["OriginalProject"],
+            icon=FluentIcon.GITHUB,
             title=tr["Setting"]["CopyrightTitle"],
             content=tr["Setting"]["CopyrightDesc"].format(VERSION),
             parent=self.about_group
         )
-        self.copyright.clicked.connect(lambda: self.check_update())
         # 添加项目链接
         self.project_link = HyperlinkCard(
             url=PROJECT_HOME_URL,
@@ -263,44 +250,6 @@ class AdvancedSettingInterface(ScrollArea):
             parent=self.about_group
         )
 
-    def show_message_box(self, title: str, content: str, showYesButton=False, yesSlot=None):
-        """ show message box """
-        w = MessageBox(title, content, self)
-        if not showYesButton:
-            w.cancelButton.setText(self.tr('Close'))
-            w.yesButton.hide()
-            w.buttonLayout.insertStretch(0, 1)
-
-        if w.exec() and yesSlot is not None:
-            yesSlot()
-
-    def check_update(self, ignore=False):
-        """ check software update
-
-        Parameters
-        ----------
-        ignore: bool
-            ignore message box when no updates are available
-        """
-        TaskExecutor.runTask(self.version_manager.has_new_version).then(
-            lambda success: self.on_version_info_fetched(success, ignore))
-
-    def on_version_info_fetched(self, success, ignore=False):
-        if success:
-            self.show_message_box(
-                tr["Setting"]["UpdatesAvailableTitle"],
-                tr["Setting"]["UpdatesAvailableDesc"].format(self.version_manager.lastest_version),
-                True,
-                lambda: QtGui.QDesktopServices.openUrl(
-                    QtCore.QUrl(PROJECT_RELEASES_URL)
-                )
-            )
-        elif not ignore:
-            self.show_message_box(
-                tr["Setting"]["NoUpdatesAvailableTitle"],
-                tr["Setting"]["NoUpdatesAvailableDesc"],
-            )
-    
     def choose_save_directory(self):
         """选择保存目录"""
         last_save_directory = "./" if not config.saveDirectory.value else config.saveDirectory.value

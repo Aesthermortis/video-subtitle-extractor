@@ -17,7 +17,6 @@ dependencies = [
     "pyside6~=6.11",
     "pyside6-fluent-widgets~=1.8",
     "pysrt~=1.1",
-    "requests~=2.32",
     "scikit-image~=0.25",
     "setuptools~=80.9",
     "shapely~=2.1",

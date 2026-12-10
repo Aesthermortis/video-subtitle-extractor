@@ -50,16 +50,6 @@ class SubtitleExtractorGUI(FluentWindow):
         # 创建界面布局
         self._create_layout()
         self._connectSignalToSlot()
-        self._lazy_check_update()
-
-    def _lazy_check_update(self):
-        """ 延迟检查更新 """
-        if not config.checkUpdateOnStartup.value:
-            return
-        self.check_update_timer = QtCore.QTimer(self)
-        self.check_update_timer.setSingleShot(True)
-        self.check_update_timer.timeout.connect(lambda: self.advancedSettingInterface.check_update(ignore=True))
-        self.check_update_timer.start(2000)
 
     def _connectSignalToSlot(self):
         config.appRestartSig.connect(self._showRestartTooltip)
