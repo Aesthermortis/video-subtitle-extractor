@@ -20,6 +20,18 @@ from collections import namedtuple
 SubtitleLine = namedtuple("SubtitleLine", "text prob coordinate overflow_area_rate rejection")
 
 
+def region_overflow(coordinate, area) -> float | None:
+    """Return overflow relative to the selection, or None without intersection."""
+    xmin, xmax, ymin, ymax = coordinate
+    width = min(area.xmax, xmax) - max(area.xmin, xmin)
+    height = min(area.ymax, ymax) - max(area.ymin, ymin)
+    if width <= 0 or height <= 0:
+        return None
+    selection_size = (area.xmax - area.xmin) * (area.ymax - area.ymin)
+    overflow = (xmax - xmin) * (ymax - ymin) - width * height
+    return overflow / selection_size
+
+
 def classify_lines(boxes, recognition, sub_area, options, origin=(0, 0)):
     x_offset, y_offset = origin
     for (text, prob), (xmin, xmax, ymin, ymax) in zip(recognition, get_coordinates(boxes)):
@@ -34,14 +46,11 @@ def classify_lines(boxes, recognition, sub_area, options, origin=(0, 0)):
         rejection = None
         overflow_rate = 0.0
         if sub_area is not None:
-            width = min(sub_area.xmax, xmax) - max(sub_area.xmin, xmin)
-            height = min(sub_area.ymax, ymax) - max(sub_area.ymin, ymin)
-            if width <= 0 or height <= 0:
+            overflow = region_overflow(coordinate, sub_area)
+            if overflow is None:
                 rejection = "OcrDropNoIntercetion"
             else:
-                selection_size = (sub_area.xmax - sub_area.xmin) * (sub_area.ymax - sub_area.ymin)
-                overflow = (xmax - xmin) * (ymax - ymin) - width * height
-                overflow_rate = overflow / selection_size
+                overflow_rate = overflow
                 if overflow_rate > options.SUB_AREA_DEVIATION_RATE:
                     rejection = "OcrDropOutOfBoxRate"
                 elif prob <= options.DROP_SCORE:

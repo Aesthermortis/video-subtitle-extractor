@@ -319,9 +319,6 @@ class SubtitleExtractor:
         similarity = self.options.threshold_text_similarity / 100.0
         default_area = self.options.subtitle_area
         options = SimpleNamespace(**self._ocr_options())
-        strict_region = not (
-            options.SUB_AREA_DEVIATION_RATE or options.DEBUG_OCR_LOSS
-        )
         current_frame_no = 0
         last_progress = -1
         start = None
@@ -368,18 +365,17 @@ class SubtitleExtractor:
                     detected, _ = subtitle_detector.detect_subtitle(frame)
                     polygons = detected.tolist()
                     if area is not None:
-                        inside = [
+                        eligible = [
                             polygon
-                            for polygon, (xmin, xmax, ymin, ymax) in zip(
+                            for polygon, coordinate in zip(
                                 polygons, get_coordinates(polygons), strict=True
                             )
-                            if area.xmin <= xmin
-                            and xmax <= area.xmax
-                            and area.ymin <= ymin
-                            and ymax <= area.ymax
+                            if (overflow := subtitle_ocr.region_overflow(coordinate, area))
+                            is not None
+                            and overflow <= options.SUB_AREA_DEVIATION_RATE
                         ]
-                        if strict_region or not inside:
-                            polygons = inside
+                        if not options.DEBUG_OCR_LOSS or not eligible:
+                            polygons = eligible
                     text = provisional_text = ""
                     if polygons:
                         boxes, recognition = self.ocr.recognize_regions(frame, polygons)

@@ -4,6 +4,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from queue import Queue
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -548,6 +549,75 @@ class ExtractionIntegrityTests(unittest.TestCase):
             debug_frame,
         )
         self.assertEqual(raw, ["00000002\t(30, 88, 67, 78)\t完整\n"])
+
+    def test_minimum_confidence_applies_to_selected_regions_only(self):
+        from backend.tools import subtitle_ocr
+
+        boxes = [[(10, 10), (40, 10), (40, 30), (10, 30)]] * 3
+        recognition = [("low", 0.74), ("at threshold", 0.75), ("above", 0.76)]
+        options = Mock(REC_CHAR_TYPE="ch", DROP_SCORE=0.75, SUB_AREA_DEVIATION_RATE=0)
+        area = self.main.SubtitleArea(0, 100, 0, 100)
+        for selection, expected in (
+            (None, [None, None, None]),
+            (area, ["OcrDropConfidentLow", "OcrDropConfidentLow", None]),
+        ):
+            with self.subTest(region=selection):
+                lines = subtitle_ocr.classify_lines(
+                    boxes, recognition, selection, options
+                )
+                self.assertEqual([line.rejection for line in lines], expected)
+
+    def test_accurate_uses_the_same_region_tolerance_as_ocr_without_an_inside_box(self):
+        from backend.tools import subtitle_ocr
+
+        for tolerance, expected in ((0, []), (2, []), (3, [(0, 40, 1)])):
+            with self.subTest(tolerance=tolerance):
+                self.set_options(subtitle_area_deviation_rate=tolerance)
+                self.extractor.subtitle_windows.clear()
+                capture, _ = self.valid_capture()
+                frame = np.ones((120, 120, 3), dtype=np.uint8)
+                capture.read.side_effect = [(True, frame), (False, None)]
+                self.extractor.video_cap = capture
+                self.extractor.frame_count = 1
+                area = self.main.SubtitleArea(20, 70, 20, 70)
+                self.extractor.sub_area = area
+                self.extractor.subtitle_ocr_task_queue = Queue()
+                accepted = [(15, 30), (50, 30), (50, 45), (15, 45)]
+                rejected = [(14, 30), (50, 30), (50, 45), (14, 45)]
+                outside = [(0, 30), (10, 30), (10, 45), (0, 45)]
+                boxes = np.array([accepted, rejected, outside])
+                recognizer = Mock()
+                recognizer.recognize_regions.side_effect = lambda _frame, polygons: (
+                    polygons,
+                    [("subtitle", 0.99)] * len(polygons),
+                )
+                self.extractor.ocr = recognizer
+                with patch.object(self.main, "SubtitleDetect") as detector:
+                    detector.return_value.detect_subtitle.return_value = (boxes, 0)
+                    self.extractor.extract_frame_by_det()
+
+                classified = subtitle_ocr.classify_lines(
+                    boxes.tolist(),
+                    [("subtitle", 0.99)] * len(boxes),
+                    area,
+                    SimpleNamespace(**self.extractor._ocr_options()),
+                )
+                self.assertEqual(
+                    [line.coordinate for line in classified if line.rejection is None],
+                    [(15, 50, 30, 45)] if expected else [],
+                )
+                self.assertEqual(
+                    self.extractor.subtitle_windows,
+                    [SubtitleWindow(*window) for window in expected],
+                )
+                if expected:
+                    recognizer.recognize_regions.assert_called_once()
+                    self.assertEqual(
+                        recognizer.recognize_regions.call_args.args[1],
+                        [list(map(list, accepted))],
+                    )
+                else:
+                    recognizer.recognize_regions.assert_not_called()
 
     def test_ocr_producer_reuses_cached_results_without_decoding_images(self):
         from backend.tools import subtitle_ocr
