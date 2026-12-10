@@ -15,7 +15,6 @@ import queue
 from types import SimpleNamespace
 import numpy as np
 from collections import namedtuple
-from backend.config import tr
 
 
 SubtitleLine = namedtuple("SubtitleLine", "text prob coordinate overflow_area_rate rejection")
@@ -69,9 +68,9 @@ def extract_subtitles(data, text_recogniser, img, raw_subtitles,
 
         loss_list.append(line)
         if line.rejection is None:
-            tqdm.write(tr["Main"]["OcrResult"].format(line.text, round(line.prob * 100, 1)))
+            tqdm.write(options.MESSAGES["OcrResult"].format(line.text, round(line.prob * 100, 1)))
             continue
-        reason = tr["Main"][line.rejection]
+        reason = options.MESSAGES[line.rejection]
         if line.rejection == "OcrDropOutOfBoxRate":
             reason = reason.format(
                 int(options.SUB_AREA_DEVIATION_RATE * 100),
@@ -79,7 +78,7 @@ def extract_subtitles(data, text_recogniser, img, raw_subtitles,
             )
         elif line.rejection == "OcrDropConfidentLow":
             reason = reason.format(int(options.DROP_SCORE * 100))
-        tqdm.write(tr["Main"]["OcrResultWithDropReason"].format(line.text, round(line.prob * 100, 1), reason))
+        tqdm.write(options.MESSAGES["OcrResultWithDropReason"].format(line.text, round(line.prob * 100, 1), reason))
 
     raw_subtitles.extend(selected_lines)
     dump_debug_info(options, "".join(selected_lines), debug_frame, loss_list, ocr_loss_debug_path, sub_area, data)
@@ -120,7 +119,7 @@ def ocr_task_consumer(ocr_queue, raw_subtitle_path, sub_area, options, progress_
     """Write OCR results using coordinates in the original video frame."""
     data = {'i': 1}
     # 初始化文本识别对象
-    text_recogniser = OcrRecogniser(options.HARDWARD_ACCELERATOR)
+    text_recogniser = OcrRecogniser(options.MODEL_CONFIG, options.PADDLE_DEVICE)
     # 丢失字幕的存储路径
     ocr_loss_debug_path = Path(raw_subtitle_path).parent.parent / 'loss'
 
@@ -222,13 +221,14 @@ def async_start(video_path, raw_subtitle_path, sub_area, options):
     options.DROP_SCORE
     options.SUB_AREA_DEVIATION_RATE
     options.DEBUG_OCR_LOSS
-    options.HARDWARD_ACCELERATOR
+    options.MODEL_CONFIG
+    options.PADDLE_DEVICE
+    options.MESSAGES
     """
     assert 'REC_CHAR_TYPE' in options, "options缺少参数：REC_CHAR_TYPE"
     assert 'DROP_SCORE' in options, "options缺少参数: DROP_SCORE'"
     assert 'SUB_AREA_DEVIATION_RATE' in options, "options缺少参数: SUB_AREA_DEVIATION_RATE"
     assert 'DEBUG_OCR_LOSS' in options, "options缺少参数: DEBUG_OCR_LOSS"
-    assert 'HARDWARD_ACCELERATOR' in options, "options缺少参数: HARDWARD_ACCELERATOR"
     # 创建一个任务队列
     # 任务格式为：(total_frame_count总帧数, current_frame_no当前帧, dt_box检测框, rec_res识别结果, subtitle_area字幕区域)
     task_queue = Queue()

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import traceback
 from collections import Counter
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
@@ -32,8 +33,10 @@ import time
 
 import pysrt
 
+from backend import BASE_DIR
 from backend.bean.subtitle_area import SubtitleArea
-from backend.config import BASE_DIR, config, tr
+from backend.extraction_options import ExtractionOptions
+from backend.localization import load_translations
 from backend.tools import reformat, subtitle_ocr
 from backend.tools.hardware_accelerator import HardwareAccelerator
 from backend.tools.ocr import OcrRecogniser, get_coordinates
@@ -58,15 +61,25 @@ class SubtitleExtractor:
     视频字幕提取类
     """
 
-    def __init__(self, vd_path):
+    def __init__(
+        self,
+        vd_path,
+        *,
+        options: ExtractionOptions | None = None,
+        messages: Mapping[str, str] | None = None,
+        confirm: Callable[[str], bool] | None = None,
+    ):
         # 线程锁
         self.lock = threading.RLock()
         # 用户指定的字幕区域位置
         self.sub_area = None
-        self.hardware_accelerator = HardwareAccelerator.instance()
-        # 是否使用硬件加速
-        self.hardware_accelerator.set_enabled(config.hardwareAcceleration.value)
-        self.model_config = PaddleModelConfig()
+        self.options = options if options is not None else ExtractionOptions()
+        self.messages = messages if messages is not None else load_translations()["Main"]
+        self.confirm = confirm
+        self.hardware_accelerator = HardwareAccelerator(
+            self.messages, enabled=self.options.hardware_acceleration
+        )
+        self.model_config = PaddleModelConfig(self.options.language, self.options.mode)
         # 视频路径
         self.video_path = vd_path
         self.video_cap = cv2.VideoCapture()
@@ -130,7 +143,7 @@ class SubtitleExtractor:
             self.raw_subtitle_path = str(subtitle_dir / "raw.txt")
             self._run()
         finally:
-            if config.debugNoDeleteCache.value or loss_dir.is_dir():
+            if self.options.debug_no_delete_cache or loss_dir.is_dir():
                 self.append_output(f"Extraction cache: {workspace}")
             else:
                 shutil.rmtree(workspace, ignore_errors=True)
@@ -143,18 +156,18 @@ class SubtitleExtractor:
         self.append_output("-----------------------------")
         # 打印识别语言与识别模式
         self.append_output(
-            f"  {tr['Main']['RecSubLang']}：{config.language.value}  |  {tr['Main']['RecMode']}：{config.mode.value}"
+            f"  {self.messages['RecSubLang']}：{self.options.language}  |  {self.messages['RecMode']}：{self.options.mode}"
         )
         # 如果使用GPU加速，则打印GPU加速提示
         if self.hardware_accelerator.has_accelerator():
             self.append_output(
-                f"  {tr['Main']['AcceleratorON'].format(self.hardware_accelerator.accelerator_name)}"
+                f"  {self.messages['AcceleratorON'].format(self.hardware_accelerator.accelerator_name)}"
             )
 
         # 打印视频帧数与帧率
         self.append_output(
-            f"  {tr['Main']['FrameCount']}：{self.frame_count}"
-            f"  |  {tr['Main']['FrameRate']}：{self.fps}"
+            f"  {self.messages['FrameCount']}：{self.frame_count}"
+            f"  |  {self.messages['FrameRate']}：{self.fps}"
         )
         # 打印加载模型信息
         self.append_output(
@@ -163,7 +176,7 @@ class SubtitleExtractor:
         self.append_output(f"  OCR device: {self.hardware_accelerator.paddle_device}")
         self.append_output("-----------------------------")
         # 打印视频帧提取开始提示
-        self.append_output(tr["Main"]["StartProcessFrame"])
+        self.append_output(self.messages["StartProcessFrame"])
         self.capture_frame_with_subtitle_area()
         # 创建一个字幕OCR识别进程
         subtitle_ocr_process = self.start_subtitle_ocr_async()
@@ -175,7 +188,7 @@ class SubtitleExtractor:
             ]:
                 if (
                     self.hardware_accelerator.has_accelerator()
-                    and config.mode.value == "accurate"
+                    and self.options.mode == "accurate"
                 ):
                     self.extract_frame_by_det()
                 else:
@@ -198,31 +211,28 @@ class SubtitleExtractor:
             self.subtitle_ocr_task_queue.close()
             self.subtitle_ocr_progress_queue.put(None)
         # 打印完成提示
-        self.append_output(tr["Main"]["FinishProcessFrame"])
-        self.append_output(tr["Main"]["FinishFindSub"])
+        self.append_output(self.messages["FinishProcessFrame"])
+        self.append_output(self.messages["FinishFindSub"])
 
-        if self.sub_area is None:
-            self.append_output(tr["Main"]["StartDetectWaterMark"])
-            # 询问用户视频是否有水印区域
-            user_input = input(tr["Main"]["checkWaterMark"]).strip()
-            if user_input == "y":
+        if self.sub_area is None and self.confirm is not None:
+            self.append_output(self.messages["StartDetectWaterMark"])
+            if self.confirm(self.messages["checkWaterMark"]):
                 self.filter_watermark()
-                self.append_output(tr["Main"]["FinishDetectWaterMark"])
+                self.append_output(self.messages["FinishDetectWaterMark"])
             else:
                 self.append_output("-----------------------------")
 
-        if self.sub_area is None:
-            self.append_output(tr["Main"]["StartDeleteNonSub"])
+            self.append_output(self.messages["StartDeleteNonSub"])
             self.filter_scene_text()
-            self.append_output(tr["Main"]["FinishDeleteNonSub"])
+            self.append_output(self.messages["FinishDeleteNonSub"])
 
         self.update_progress(post=20)
 
         # 打印开始字幕生成提示
-        self.append_output(tr["Main"]["StartGenerateSub"])
+        self.append_output(self.messages["StartGenerateSub"])
         self._publish_subtitle_files()
         self.append_output(
-            tr["Main"]["FinishGenerateSub"], f"{round(time.time() - start_time, 2)}s"
+            self.messages["FinishGenerateSub"], f"{round(time.time() - start_time, 2)}s"
         )
         self.append_output("-----------------------------")
         self.isFinished = True
@@ -265,7 +275,7 @@ class SubtitleExtractor:
         根据帧率，定时提取视频帧，容易丢字幕，但速度快，将提取到的视频帧加入ocr识别任务队列
         """
         # 计算采样间隔（每隔多少帧取一帧）
-        frame_interval = int(self.fps // config.extractFrequency.value)
+        frame_interval = int(self.fps // self.options.extract_frequency)
         frame_interval = max(frame_interval, 1)
         previous = None
         for frame_no in range(1, self.frame_count + 1, frame_interval):
@@ -287,7 +297,7 @@ class SubtitleExtractor:
             previous = (frame_no, timestamp)
 
             self.subtitle_ocr_task_queue.put(
-                (self.frame_count, frame_no, None, None, None, config.subtitleArea.value)
+                (self.frame_count, frame_no, None, None, None, self.options.subtitle_area)
             )
             self.update_progress(frame_extract=frame_no / self.frame_count * 100)
 
@@ -301,12 +311,13 @@ class SubtitleExtractor:
             )
 
     def extract_frame_by_det(self):
-        subtitle_detector = SubtitleDetect()
+        paddle_device = self.hardware_accelerator.paddle_device
+        subtitle_detector = SubtitleDetect(self.model_config, paddle_device)
         if self.ocr is None:
-            self.ocr = OcrRecogniser(self.hardware_accelerator)
+            self.ocr = OcrRecogniser(self.model_config, paddle_device)
         area = self.sub_area
-        similarity = config.thresholdTextSimilarity.value / 100.0
-        default_area = config.subtitleArea.value
+        similarity = self.options.threshold_text_similarity / 100.0
+        default_area = self.options.subtitle_area
         options = SimpleNamespace(**self._ocr_options())
         strict_region = not (
             options.SUB_AREA_DEVIATION_RATE or options.DEBUG_OCR_LOSS
@@ -422,7 +433,7 @@ class SubtitleExtractor:
         """
         self.use_vsf = True
         is_windows = platform.system() == "Windows"
-        decoder = config.videoSubFinderDecoder.value
+        decoder = self.options.video_sub_finder_decoder
         decoder_note = ""
         if self.video_cap.isOpened():
             if is_windows and decoder == VideoSubFinderDecoder.OPENCV:
@@ -453,7 +464,7 @@ class SubtitleExtractor:
                 None,
                 None,
                 total_ms,
-                config.subtitleArea.value,
+                self.options.subtitle_area,
             )
             self.subtitle_ocr_task_queue.put(task)
             self.update_progress(
@@ -488,8 +499,8 @@ class SubtitleExtractor:
         else:
             # 留2核心来给其他任务使用
             cpu_count = max(multiprocessing.cpu_count() - 2, 1)
-        if config.videoSubFinderCpuCores.value > 0:
-            cpu_count = config.videoSubFinderCpuCores.value
+        if self.options.video_sub_finder_cpu_cores > 0:
+            cpu_count = self.options.video_sub_finder_cpu_cores
         video_path = os.fspath(self.video_path)
         if (
             is_windows
@@ -651,14 +662,12 @@ class SubtitleExtractor:
             os.path.dirname(self.frame_output_dir), "watermark_area.jpg"
         )
         cv2.imwrite(sample_frame_file_path, sample_frame)
-        self.append_output(f"{tr['Main']['WatchPicture']}: {sample_frame_file_path}")
+        self.append_output(f"{self.messages['WatchPicture']}: {sample_frame_file_path}")
 
         area_num = ["E", "D", "C", "B", "A"]
         for watermark_area in watermark_areas:
-            user_input = input(
-                f"{area_num.pop()}{watermark_area!s} {tr['Main']['QuestionDelete']}"
-            ).strip()
-            if user_input == "y" or user_input == "\n":
+            prompt = f"{area_num.pop()}{watermark_area!s} {self.messages['QuestionDelete']}"
+            if self.confirm is not None and self.confirm(prompt):
                 with open(self.raw_subtitle_path, mode="r+", encoding="utf-8") as f:
                     content = f.readlines()
                     f.seek(0)
@@ -666,8 +675,8 @@ class SubtitleExtractor:
                         if i.find(str(watermark_area[0])) == -1:
                             f.write(i)
                     f.truncate()
-                self.append_output(tr["Main"]["FinishDelete"])
-        self.append_output(tr["Main"]["FinishWaterMarkFilter"])
+                self.append_output(self.messages["FinishDelete"])
+        self.append_output(self.messages["FinishWaterMarkFilter"])
         # 删除缓存
         if os.path.exists(sample_frame_file_path):
             os.remove(sample_frame_file_path)
@@ -700,8 +709,8 @@ class SubtitleExtractor:
             return
 
         # 为了防止有双行字幕，根据容忍度，将字幕区域y范围加高
-        ymin = abs(subtitle_area[0] - config.subtitleAreaDeviationPixel.value)
-        ymax = subtitle_area[1] + config.subtitleAreaDeviationPixel.value
+        ymin = abs(subtitle_area[0] - self.options.subtitle_area_deviation_pixel)
+        ymax = subtitle_area[1] + self.options.subtitle_area_deviation_pixel
         # 画出字幕框的区域
         cv2.rectangle(
             sample_frame,
@@ -714,10 +723,10 @@ class SubtitleExtractor:
             os.path.dirname(self.frame_output_dir), "subtitle_area.jpg"
         )
         cv2.imwrite(sample_frame_file_path, sample_frame)
-        self.append_output(f"{tr['Main']['CheckSubArea']} {sample_frame_file_path}")
+        self.append_output(f"{self.messages['CheckSubArea']} {sample_frame_file_path}")
 
-        user_input = input(f"{(ymin, ymax)} {tr['Main']['DeleteNoSubArea']}").strip()
-        if user_input == "y" or user_input == "\n":
+        prompt = f"{(ymin, ymax)} {self.messages['DeleteNoSubArea']}"
+        if self.confirm is not None and self.confirm(prompt):
             with open(self.raw_subtitle_path, mode="r+", encoding="utf-8") as f:
                 content = f.readlines()
                 f.seek(0)
@@ -731,14 +740,14 @@ class SubtitleExtractor:
                     if ymin <= i_ymin and i_ymax <= ymax:
                         f.write(i)
                 f.truncate()
-            self.append_output(tr["Main"]["FinishDeleteNoSubArea"])
+            self.append_output(self.messages["FinishDeleteNoSubArea"])
         # 删除缓存
         if os.path.exists(sample_frame_file_path):
             os.remove(sample_frame_file_path)
 
     def _publish_subtitle_files(self):
         destination = Path(self.subtitle_output_path).absolute()
-        generate_txt = config.generateTxt.value
+        generate_txt = self.options.generate_txt
         with tempfile.TemporaryDirectory(
             prefix=".vse-", dir=destination.parent
         ) as tmp:
@@ -748,8 +757,8 @@ class SubtitleExtractor:
             else:
                 self.generate_subtitle_file(staged_srt)
             self.update_progress(post=90)
-            if config.wordSegmentation.value and not reformat.execute(
-                staged_srt, config.language.value
+            if self.options.word_segmentation and not reformat.execute(
+                staged_srt, self.options.language
             ):
                 raise RuntimeError("Could not complete subtitle word segmentation.")
             if generate_txt:
@@ -777,7 +786,7 @@ class SubtitleExtractor:
                 raise
 
         self.subtitle_output_path = str(srt_path)
-        self.append_output(tr["Main"]["SubLocation"].format(srt_path))
+        self.append_output(self.messages["SubLocation"].format(srt_path))
         if generate_txt:
             self.append_output(txt_path)
 
@@ -802,7 +811,7 @@ class SubtitleExtractor:
         self._save_subtitles(
             output_path,
             windows,
-            keep_empty=not config.deleteEmptyTimeStamp.value,
+            keep_empty=not self.options.delete_empty_timestamp,
             missing_text=(
                 "VideoSubFinder found subtitle timings, but no recognized text matched them in the selected area."
             ),
@@ -869,7 +878,7 @@ class SubtitleExtractor:
                 f.write(f"{frame_no}\t{coordinate}\t{content}")
 
         count = Counter(coordinates_list).most_common()
-        num = min(config.waterarkAreaNum.value, len(count))
+        num = min(self.options.watermark_area_count, len(count))
         return count[:num]
 
     def _detect_subtitle_area(self):
@@ -927,7 +936,8 @@ class SubtitleExtractor:
         for right in range(n):
             while (
                 left < right
-                and indexed[right][1][0] - indexed[left][1][0] >= config.tolerantPixelX
+                and indexed[right][1][0] - indexed[left][1][0]
+                >= self.options.tolerant_pixel_x
             ):
                 left += 1
             # 检查窗口内所有元素与当前元素是否相似
@@ -963,17 +973,16 @@ class SubtitleExtractor:
         res = dot(a / a_norm, b / b_norm)
         return res
 
-    @staticmethod
-    def __is_coordinate_similar(coordinate1, coordinate2):
+    def __is_coordinate_similar(self, coordinate1, coordinate2):
         """
         计算两个坐标是否相似，如果两个坐标点的xmin,xmax,ymin,ymax的差值都在像素点容忍度内
         则认为这两个坐标点相似
         """
         return (
-            abs(coordinate1[0] - coordinate2[0]) < config.tolerantPixelX
-            and abs(coordinate1[1] - coordinate2[1]) < config.tolerantPixelX
-            and abs(coordinate1[2] - coordinate2[2]) < config.tolerantPixelY
-            and abs(coordinate1[3] - coordinate2[3]) < config.tolerantPixelY
+            abs(coordinate1[0] - coordinate2[0]) < self.options.tolerant_pixel_x
+            and abs(coordinate1[1] - coordinate2[1]) < self.options.tolerant_pixel_x
+            and abs(coordinate1[2] - coordinate2[2]) < self.options.tolerant_pixel_y
+            and abs(coordinate1[3] - coordinate2[3]) < self.options.tolerant_pixel_y
         )
 
     @staticmethod
@@ -1006,11 +1015,13 @@ class SubtitleExtractor:
 
     def _ocr_options(self):
         return {
-            "REC_CHAR_TYPE": config.language.value,
-            "DROP_SCORE": config.dropScore.value / 100.0,
-            "SUB_AREA_DEVIATION_RATE": config.subtitleAreaDeviationRate.value / 100.0,
-            "DEBUG_OCR_LOSS": config.debugOcrLoss.value,
-            "HARDWARD_ACCELERATOR": self.hardware_accelerator,
+            "REC_CHAR_TYPE": self.options.language,
+            "DROP_SCORE": self.options.drop_score / 100.0,
+            "SUB_AREA_DEVIATION_RATE": self.options.subtitle_area_deviation_rate / 100.0,
+            "DEBUG_OCR_LOSS": self.options.debug_ocr_loss,
+            "MODEL_CONFIG": self.model_config,
+            "PADDLE_DEVICE": self.hardware_accelerator.paddle_device,
+            "MESSAGES": self.messages,
         }
 
     def start_subtitle_ocr_async(self):
@@ -1031,7 +1042,7 @@ class SubtitleExtractor:
                     self.append_output(value)
                     return
                 if notify:
-                    self.append_output(tr["Main"]["StartFindSub"])
+                    self.append_output(self.messages["StartFindSub"])
                     notify = False
                 # 生产者告知总帧数 value = (-2, total_tasks)
                 if isinstance(value, tuple) and len(value) == 2 and value[0] == -2:
@@ -1119,6 +1130,8 @@ class SubtitleExtractor:
 
 
 if __name__ == "__main__":
+    from backend.config import config, tr
+
     multiprocessing.set_start_method("spawn")
     # 提示用户输入视频路径
     video_path = input(f"{tr['Main']['InputVideo']}").strip()
@@ -1131,7 +1144,12 @@ if __name__ == "__main__":
     except ValueError:
         subtitle_area = None
     # 新建字幕提取对象
-    se = SubtitleExtractor(video_path)
+    se = SubtitleExtractor(
+        video_path,
+        options=config.extraction_options(),
+        messages=tr["Main"],
+        confirm=lambda prompt: input(prompt).strip() == "y",
+    )
     se.sub_area = subtitle_area
     # 开始提取字幕
     se.run()

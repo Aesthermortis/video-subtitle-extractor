@@ -1,7 +1,6 @@
 import numpy as np
 from paddleocr import TextDetection
 
-from backend.tools.hardware_accelerator import HardwareAccelerator
 from backend.tools.paddle_model_config import PaddleModelConfig
 
 
@@ -10,13 +9,11 @@ class SubtitleDetect:
     文本框检测类，用于检测视频帧中是否存在文本框
     """
 
-    def __init__(self):
-        hardware_accelerator = HardwareAccelerator.instance()
-        model_config = PaddleModelConfig()
+    def __init__(self, model_config: PaddleModelConfig, paddle_device: str):
         self.text_detector = TextDetection(
             model_name=model_config.DET_MODEL_NAME,
             model_dir=model_config.DET_MODEL_PATH,
-            device=hardware_accelerator.paddle_device,
+            device=paddle_device,
             enable_mkldnn=False,
         )
 

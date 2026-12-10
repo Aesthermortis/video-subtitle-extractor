@@ -1,4 +1,3 @@
-import json
 import os
 import shutil
 import subprocess
@@ -74,6 +73,40 @@ class ExtractionTests(unittest.TestCase):
 
         self.assertIs(ExtractorArea, SubtitleArea)
 
+    def test_extractors_can_be_constructed_with_qt_imports_blocked(self):
+        source = """
+import sys
+
+class RejectGuiImports:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split(".")[0] in {"PySide6", "qfluentwidgets", "ui"} or fullname == "backend.config":
+            raise AssertionError(f"Extraction imported {fullname}")
+
+sys.meta_path.insert(0, RejectGuiImports())
+
+from backend.extraction_options import ExtractionOptions
+from backend.main import SubtitleExtractor
+
+fast = SubtitleExtractor("fast.mp4", options=ExtractionOptions(mode="fast", language="es", hardware_acceleration=False))
+accurate = SubtitleExtractor("accurate.mp4", options=ExtractionOptions(mode="accurate", language="chinese_cht"))
+assert fast.hardware_accelerator.paddle_device == "cpu"
+assert fast.model_config.DET_MODEL_NAME.endswith("small_det")
+assert accurate.model_config.DET_MODEL_NAME.endswith("medium_det")
+assert fast.confirm is None and accurate.confirm is None
+"""
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", source],
+            check=False,
+            cwd=ROOT,
+            env={**os.environ, "PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK": "True"},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     @unittest.skipUnless(
         sys.platform == "win32" and os.environ.get("VSE_TEST_CUDA") == "1",
         "requires Windows and VSE_TEST_CUDA=1",
@@ -92,49 +125,39 @@ class ExtractionTests(unittest.TestCase):
                 backend_directory / "subfinder/windows",
                 ignore=shutil.ignore_patterns("*.log"),
             )
-            config_file = workspace / "config/config.json"
-            config_file.parent.mkdir()
-            settings = {
-                "Main": {
-                    "HardwareAcceleration": True,
-                    "Language": "chinese_cht",
-                    "VideoSubFinderDecoder": "OpenCV",
-                }
-            }
-
             with (
                 chdir(workspace),
                 patch.dict(
                     os.environ, {"PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK": "True"}
                 ),
+                patch(
+                    "builtins.input", side_effect=AssertionError("Unexpected prompt")
+                ),
             ):
                 from backend import main
                 from backend.bean.subtitle_area import SubtitleArea
-                from backend.tools.constant import VideoSubFinderDecoder
+                from backend.extraction_options import ExtractionOptions
                 from backend.tools.process_manager import ProcessManager
 
-                config = main.config
                 manager = ProcessManager.instance()
-                for setting in (
-                    config.mode,
-                    config.language,
-                    config.hardwareAcceleration,
-                    config.videoSubFinderDecoder,
+                for mode, select_area in (
+                    ("auto", True),
+                    ("fast", True),
+                    ("accurate", True),
+                    ("fast", False),
                 ):
-                    self.addCleanup(setattr, setting, "value", setting.value)
-                config.language.value = "chinese_cht"
-                config.hardwareAcceleration.value = True
-                config.videoSubFinderDecoder.value = VideoSubFinderDecoder.OPENCV
-                for mode in ("auto", "fast", "accurate"):
-                    with self.subTest(mode=mode):
-                        settings["Main"]["Mode"] = mode
-                        config_file.write_text(json.dumps(settings), encoding="utf-8")
-                        config.mode.value = mode
+                    with self.subTest(mode=mode, select_area=select_area):
                         with patch.object(main, "BASE_DIR", str(backend_directory)):
-                            extractor = main.SubtitleExtractor(video.as_posix())
-                            extractor.sub_area = SubtitleArea(423, 535, 42, 920)
+                            extractor = main.SubtitleExtractor(
+                                video.as_posix(),
+                                options=ExtractionOptions(
+                                    mode=mode, language="chinese_cht"
+                                ),
+                            )
+                            if select_area:
+                                extractor.sub_area = SubtitleArea(423, 535, 42, 920)
                             extractor.subtitle_output_path = str(
-                                workspace / f"{mode}.srt"
+                                workspace / f"{mode}-{select_area}.srt"
                             )
                             self.assertTrue(extractor.hardware_accelerator.has_cuda())
                             registered = set(manager.processes)

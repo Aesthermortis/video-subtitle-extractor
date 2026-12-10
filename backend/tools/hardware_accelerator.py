@@ -1,37 +1,21 @@
-from backend.config import tr
+from collections.abc import Mapping
+
 import paddle
+
 
 class HardwareAccelerator:
 
-    # 类变量，用于存储单例实例
-    _instance = None
-
-    @classmethod
-    def instance(cls):
-        """获取单例实例"""
-        if cls._instance is None:
-            cls._instance = HardwareAccelerator()
-            cls._instance.initialize()
-        return cls._instance
-
-    def __init__(self):
+    def __init__(self, messages: Mapping[str, str], *, enabled: bool):
         self.__cuda = False
         self.__onnx_providers = []
-        self.__enabled = True
-
-    def initialize(self):
+        self.__enabled = enabled
         self.check_paddle()
-        self.check_onnx()
+        self.check_onnx(messages)
 
     def check_paddle(self):
-        # 如果paddlepaddle编译了gpu的版本
-        if paddle.is_compiled_with_cuda():
-        # 查看是否有可用的gpu
-            if len(paddle.static.cuda_places()) > 0:
-                # 如果有GPU则使用GPU
-                self.__cuda = True
+        self.__cuda = paddle.is_compiled_with_cuda() and bool(paddle.static.cuda_places())
 
-    def check_onnx(self):
+    def check_onnx(self, messages):
         if self.__cuda:
             return
         try:
@@ -52,12 +36,12 @@ class HardwareAccelerator:
                     "CoreMLExecutionProvider",      # Apple macOS
                     "CUDAExecutionProvider",        # Nvidia GPU
                 ]:
-                    print(tr['Main']['OnnxExectionProviderNotSupportedSkipped'].format(provider))
+                    print(messages['OnnxExectionProviderNotSupportedSkipped'].format(provider))
                     continue
-                print(tr['Main']['OnnxExecutionProviderDetected'].format(provider))
+                print(messages['OnnxExecutionProviderDetected'].format(provider))
                 self.__onnx_providers.append(provider)
-        except ModuleNotFoundError as e:
-            print(tr['Main']['OnnxRuntimeNotInstall'])
+        except ModuleNotFoundError:
+            print(messages['OnnxRuntimeNotInstall'])
 
     def has_accelerator(self):
         if not self.__enabled:
@@ -89,6 +73,3 @@ class HardwareAccelerator:
         if not self.__enabled:
             return False
         return self.__cuda
-    
-    def set_enabled(self, enable):
-        self.__enabled = enable

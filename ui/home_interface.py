@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor, QTextCharFormat
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import CardWidget, FluentIcon, PlainTextEdit, PushButton
 
-from backend.config import tr
+from backend.config import config, tr
 from backend.tools.process_manager import ProcessManager
 from backend.tools.subtitle_extractor_remote_call import SubtitleExtractorRemoteCall
 from backend.tools.video_capture import read_video_metadata
@@ -366,7 +366,9 @@ class HomeInterface(QWidget):
         self.processing_finished()
 
     @staticmethod
-    def extractor_process(queue, video_path, output_path, options):
+    def extractor_process(
+        queue, video_path, output_path, options, extraction_options, messages
+    ):
         """
         在子进程中执行字幕提取的函数
 
@@ -379,7 +381,9 @@ class HomeInterface(QWidget):
         try:
             from backend.main import SubtitleExtractor
 
-            sr = SubtitleExtractor(video_path)
+            sr = SubtitleExtractor(
+                video_path, options=extraction_options, messages=messages
+            )
             sr.subtitle_output_path = output_path
             for key in options:
                 setattr(sr, key, options[key])
@@ -418,7 +422,14 @@ class HomeInterface(QWidget):
         self.remote_call.register_error_callback(self.on_task_error)
         process = multiprocessing.Process(
             target=HomeInterface.extractor_process,
-            args=(self.remote_call.queue, video_path, output_path, options),
+            args=(
+                self.remote_call.queue,
+                video_path,
+                output_path,
+                options,
+                config.extraction_options(),
+                tr["Main"],
+            ),
         )
         process.start()
         self.running_process = process

@@ -9,11 +9,12 @@ from backend.tools.paddle_model_config import PaddleModelConfig
 
 # 加载文本检测+识别模型
 class OcrRecogniser:
-    def __init__(self, hardware_accelerator):
+    def __init__(self, model_config: PaddleModelConfig, paddle_device: str):
         self.recogniser = None
         self.region_recogniser = None
         self.crop_by_polys = CropByPolys(det_box_type="quad")
-        self.hardware_accelerator = hardware_accelerator
+        self.model_config = model_config
+        self.paddle_device = paddle_device
 
     @staticmethod
     def y_round(y):
@@ -42,11 +43,10 @@ class OcrRecogniser:
 
     def recognize_regions(self, image, polygons):
         if self.region_recogniser is None:
-            model_config = PaddleModelConfig()
             self.region_recogniser = TextRecognition(
-                model_name=model_config.REC_MODEL_NAME,
-                model_dir=model_config.REC_MODEL_PATH,
-                device=self.hardware_accelerator.paddle_device,
+                model_name=self.model_config.REC_MODEL_NAME,
+                model_dir=self.model_config.REC_MODEL_PATH,
+                device=self.paddle_device,
                 enable_mkldnn=False,
             )
         # PaddleX crops the quadrilaterals into ndarrays in quad mode.
@@ -127,17 +127,16 @@ class OcrRecogniser:
         return sorted_dt_box, sorted_rec_res
 
     def init_model(self):
-        model_config = PaddleModelConfig()
         return PaddleOCR(
-            text_detection_model_name=model_config.DET_MODEL_NAME,
-            text_detection_model_dir=model_config.DET_MODEL_PATH,
-            text_recognition_model_name=model_config.REC_MODEL_NAME,
-            text_recognition_model_dir=model_config.REC_MODEL_PATH,
+            text_detection_model_name=self.model_config.DET_MODEL_NAME,
+            text_detection_model_dir=self.model_config.DET_MODEL_PATH,
+            text_recognition_model_name=self.model_config.REC_MODEL_NAME,
+            text_recognition_model_dir=self.model_config.REC_MODEL_PATH,
             use_doc_orientation_classify=False,
             use_doc_unwarping=False,
             use_textline_orientation=False,
             text_rec_score_thresh=0,
-            device=self.hardware_accelerator.paddle_device,
+            device=self.paddle_device,
             enable_mkldnn=False,
         )
 

@@ -3,7 +3,7 @@ from pathlib import Path
 
 from packaging.version import Version
 
-from backend.config import BASE_DIR, config
+from backend import BASE_DIR
 
 _HAS_PP_OCR_V6 = Version(version("paddleocr")) >= Version("3.7")
 _COMMON_LANGUAGES = {"ch", "chinese_cht", "en", "japan"}
@@ -125,9 +125,8 @@ _V5_LANGUAGE_GROUPS = {
 
 
 class PaddleModelConfig:
-    def __init__(self):
-        language = config.language.value
-        is_fast = config.mode.value == "fast"
+    def __init__(self, language: str, mode: str):
+        is_fast = mode == "fast"
         if _HAS_PP_OCR_V6:
             detector_size = "small" if is_fast else "medium"
             # Keep mixed simplified and traditional glyphs distinct in the Chinese model.

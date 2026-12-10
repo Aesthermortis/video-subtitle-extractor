@@ -1,12 +1,14 @@
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from queue import Queue
 from unittest.mock import Mock, patch
 
 import numpy as np
 
+from backend.extraction_options import ExtractionOptions
 from backend.tools.subtitle_timeline import SubtitleWindow, consolidate_subtitles
 
 
@@ -57,23 +59,18 @@ class ExtractionIntegrityTests(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.destination = self.directory / "episode.srt"
-        self.enterContext(patch.object(self.main.HardwareAccelerator, "instance"))
+        self.enterContext(patch.object(self.main, "HardwareAccelerator"))
         self.enterContext(patch.object(self.main, "PaddleModelConfig"))
-        for setting in (
-            self.main.config.debugNoDeleteCache,
-            self.main.config.debugOcrLoss,
-            self.main.config.wordSegmentation,
-            self.main.config.generateTxt,
-        ):
-            self.set_setting(setting, False)
         self.extractor = self.new_extractor(self.directory)
 
-    def set_setting(self, setting, value):
-        self.addCleanup(setattr, setting, "value", setting.value)
-        setting.value = value
+    def set_options(self, **changes):
+        self.extractor.options = replace(self.extractor.options, **changes)
 
-    def new_extractor(self, source_directory):
-        extractor = self.main.SubtitleExtractor(str(source_directory / "episode.mp4"))
+    def new_extractor(self, source_directory, **options):
+        extractor = self.main.SubtitleExtractor(
+            str(source_directory / "episode.mp4"),
+            options=ExtractionOptions(word_segmentation=False, **options),
+        )
         extractor.subtitle_output_path = str(self.destination)
         extractor.append_output = Mock()
         extractor.fps = 25.0
@@ -149,13 +146,12 @@ class ExtractionIntegrityTests(unittest.TestCase):
         self.assertEqual(unrelated.read_bytes(), b"keep")
 
     def test_batch_assigns_distinct_paths_and_keeps_existing_srt_and_txt(self):
-        self.main.config.generateTxt.value = True
         self.destination.write_bytes(b"existing srt")
         old_txt = self.destination.with_stem("episode (2)").with_suffix(".txt")
         old_txt.write_bytes(b"existing txt")
 
         for index, name in enumerate(("source_a", "source_b"), start=3):
-            extractor = self.new_extractor(self.directory / name)
+            extractor = self.new_extractor(self.directory / name, generate_txt=True)
             self.set_recognized_subtitle(extractor, name)
             extractor._publish_subtitle_files()
             result = Path(extractor.subtitle_output_path)
@@ -170,7 +166,7 @@ class ExtractionIntegrityTests(unittest.TestCase):
         self.assertFalse(list(self.directory.glob(".vse-*")))
 
     def test_failed_txt_export_leaves_existing_files_and_no_partial_result(self):
-        self.main.config.generateTxt.value = True
+        self.set_options(generate_txt=True)
         self.destination.write_bytes(b"existing srt")
         self.set_recognized_subtitle(self.extractor, "text")
 
@@ -188,7 +184,7 @@ class ExtractionIntegrityTests(unittest.TestCase):
         self.assertEqual(list(self.directory.iterdir()), [self.destination])
 
     def test_srt_created_during_publication_is_preserved(self):
-        self.main.config.generateTxt.value = True
+        self.set_options(generate_txt=True)
         self.set_recognized_subtitle(self.extractor, "text")
         publish_name = "rename" if os.name == "nt" else "link"
         publish = getattr(os, publish_name)
@@ -236,7 +232,7 @@ class ExtractionIntegrityTests(unittest.TestCase):
         self.extractor.sub_area = self.main.SubtitleArea(0, 100, 0, 100)
         self.extractor.subtitle_ocr_task_queue = Mock()
         self.extractor.subtitle_ocr_progress_queue = Mock()
-        self.set_setting(self.main.config.mode, "accurate")
+        self.set_options(mode="accurate")
         boxes = Mock()
         boxes.tolist.return_value = []
         with (
@@ -275,7 +271,7 @@ class ExtractionIntegrityTests(unittest.TestCase):
         capture.read.return_value = (True, object())
         self.extractor.video_cap = capture
         self.extractor.frame_count = 11
-        self.set_setting(self.main.config.extractFrequency, 5)
+        self.set_options(extract_frequency=5)
         self.extractor.subtitle_ocr_task_queue = Queue()
         self.extractor.extract_frame_by_fps()
         raw_path = self.directory / "raw.txt"
@@ -324,9 +320,6 @@ class ExtractionIntegrityTests(unittest.TestCase):
         self.extractor.video_cap = capture
         self.extractor.sub_area = area
         self.extractor.frame_count = len(frames)
-        self.set_setting(self.main.config.thresholdTextSimilarity, 80)
-        self.set_setting(self.main.config.language, "ch")
-        self.set_setting(self.main.config.dropScore, 75)
         self.extractor.subtitle_ocr_task_queue = Queue()
         self.extractor.ocr = Mock()
         self.extractor.ocr.recognize_regions.side_effect = recognize
@@ -413,9 +406,6 @@ class ExtractionIntegrityTests(unittest.TestCase):
             polygons,
             [observations[int(frame[0, 0, 0])]],
         )
-        self.set_setting(self.main.config.language, "ch")
-        self.set_setting(self.main.config.dropScore, 75)
-        self.set_setting(self.main.config.thresholdTextSimilarity, 80)
 
         with patch.object(self.main, "SubtitleDetect") as detector:
             detector.return_value.detect_subtitle.side_effect = lambda frame: (
@@ -501,6 +491,7 @@ class ExtractionIntegrityTests(unittest.TestCase):
         capture.read.return_value = (True, frame)
         area = self.main.SubtitleArea(40, 100, 30, 150)
         options = Mock(
+            MESSAGES=self.extractor.messages,
             DEBUG_OCR_LOSS=False,
             SUB_AREA_DEVIATION_RATE=0,
             REC_CHAR_TYPE="ch",
@@ -578,7 +569,7 @@ class ExtractionIntegrityTests(unittest.TestCase):
         raw_path = self.directory / "raw.txt"
         raw_path.touch()
         self.extractor.raw_subtitle_path = raw_path
-        self.set_setting(self.main.config.deleteEmptyTimeStamp, False)
+        self.set_options(delete_empty_timestamp=False)
         with (
             self.assertRaisesRegex(RuntimeError, "no recognized text matched"),
         ):
@@ -605,7 +596,7 @@ class ExtractionIntegrityTests(unittest.TestCase):
         self.extractor.use_vsf = True
         self.extractor.vsf_subtitle = source
         self.extractor.raw_subtitle_path = raw_path
-        self.set_setting(self.main.config.deleteEmptyTimeStamp, False)
+        self.set_options(delete_empty_timestamp=False)
         self.extractor.generate_subtitle_file_vsf(self.destination)
 
         subtitles = self.main.pysrt.open(self.destination, encoding="utf-8")
