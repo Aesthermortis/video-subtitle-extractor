@@ -13,7 +13,9 @@ def normalize_subtitle_text(text):
     return unicodedata.normalize("NFC", " ".join(text.split()))
 
 
-def consolidate_subtitles(windows, recognized_text, *, keep_empty=False):
+def consolidate_subtitles(
+    windows, recognized_text, *, keep_empty=False, inclusive_end=False
+):
     """Merge consecutive observations of the same text in a single-track timeline."""
     cues = []
     previous_start_ms = previous_end_ms = 0
@@ -28,7 +30,11 @@ def consolidate_subtitles(windows, recognized_text, *, keep_empty=False):
             )
 
         text = recognized_text.get(window.text_key, "")
-        if text and text == previous_text and start_ms <= previous_end_ms:
+        if (
+            text
+            and text == previous_text
+            and start_ms <= previous_end_ms + inclusive_end
+        ):
             end_ms = max(end_ms, previous_end_ms)
             cues[-1] = (cues[-1][0], end_ms, text)
         else:

@@ -812,12 +812,16 @@ class SubtitleExtractor:
             output_path,
             windows,
             keep_empty=not self.options.delete_empty_timestamp,
+            # VideoSubFinder can close a cue one millisecond before the next starts.
+            inclusive_end=True,
             missing_text=(
                 "VideoSubFinder found subtitle timings, but no recognized text matched them in the selected area."
             ),
         )
 
-    def _save_subtitles(self, output_path, windows, *, keep_empty, missing_text):
+    def _save_subtitles(
+        self, output_path, windows, *, keep_empty, missing_text, inclusive_end=False
+    ):
         grouped = {}
         with open(self.raw_subtitle_path, encoding="utf-8") as raw:
             for line in raw:
@@ -829,7 +833,9 @@ class SubtitleExtractor:
             key: normalize_subtitle_text(" ".join(lines))
             for key, lines in grouped.items()
         }
-        cues = consolidate_subtitles(windows, recognized_text, keep_empty=keep_empty)
+        cues = consolidate_subtitles(
+            windows, recognized_text, keep_empty=keep_empty, inclusive_end=inclusive_end
+        )
         if not any(text for _, _, text in cues):
             raise RuntimeError(missing_text)
         subtitles = [

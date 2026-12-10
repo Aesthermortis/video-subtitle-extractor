@@ -38,6 +38,13 @@ class SubtitleTimelineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "out of order"):
             consolidate_subtitles(windows, {1: "谢谢", 2: "谢谢"})
 
+    def test_decoded_windows_keep_a_one_millisecond_gap(self):
+        windows = [SubtitleWindow(0, 40, 1), SubtitleWindow(41, 80, 2)]
+        self.assertEqual(
+            consolidate_subtitles(windows, {1: "谢谢", 2: "谢谢"}),
+            [(0, 40, "谢谢"), (41, 80, "谢谢")],
+        )
+
     def test_rejects_conflicting_overlap_with_a_previous_merged_interval(self):
         windows = [
             SubtitleWindow(0, 80, 1),
@@ -607,6 +614,49 @@ class ExtractionIntegrityTests(unittest.TestCase):
                 (19, 20, "今晚回乡"),
                 (30, 40, ""),
                 (50, 70, "今晚回家"),
+            ],
+        )
+
+    def test_vsf_merges_inclusive_boundary_without_crossing_gaps_or_empty_windows(self):
+        timings = self.directory / "timings.srt"
+        windows = [
+            (273833, 274665, "这不就代表着我们"),
+            (274666, 275265, "这不就代表着我们"),
+            (275266, 275700, "这不就代表了我们"),
+            (275702, 275900, "这不就代表了我们"),
+            (275901, 276000, ""),
+            (276001, 276200, "这不就代表了我们"),
+            (276201, 276300, "café ici"),
+            (276301, 276400, "cafe\u0301\u3000  ici"),
+        ]
+        self.main.pysrt.SubRipFile(
+            [
+                self.main.pysrt.SubRipItem(
+                    index=i, start=start, end=end, text="placeholder"
+                )
+                for i, (start, end, _) in enumerate(windows, 1)
+            ]
+        ).save(timings, encoding="utf-8")
+        raw_path = self.directory / "raw.txt"
+        raw_path.write_text(
+            "".join(f"{start}\t(1, 2, 1, 2)\t{text}\n" for start, _, text in windows),
+            encoding="utf-8",
+        )
+        self.extractor.vsf_subtitle = timings
+        self.extractor.raw_subtitle_path = raw_path
+        self.set_options(delete_empty_timestamp=True)
+
+        self.extractor.generate_subtitle_file_vsf(self.destination)
+
+        subtitles = self.main.pysrt.open(self.destination, encoding="utf-8")
+        self.assertEqual(
+            [(s.start.ordinal, s.end.ordinal, s.text) for s in subtitles],
+            [
+                (273833, 275265, "这不就代表着我们"),
+                (275266, 275700, "这不就代表了我们"),
+                (275702, 275900, "这不就代表了我们"),
+                (276001, 276200, "这不就代表了我们"),
+                (276201, 276400, "café ici"),
             ],
         )
 
