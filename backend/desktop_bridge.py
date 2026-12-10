@@ -8,7 +8,6 @@ import select
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import fields
 from enum import Enum
 from pathlib import Path
 from typing import TextIO
@@ -30,6 +29,21 @@ from backend.preferences import (
 from backend.tools.constant import VideoSubFinderDecoder
 
 _LEGACY_LOCALES = {"ch": "zh-Hans", "chinese_cht": "zh-Hant", "japan": "ja"}
+_DESKTOP_OPTIONS = (
+    "language",
+    "mode",
+    "hardware_acceleration",
+    "generate_txt",
+    "subtitle_area",
+    "extract_frequency",
+    "threshold_text_similarity",
+    "drop_score",
+    "subtitle_area_deviation_rate",
+    "delete_empty_timestamp",
+    "word_segmentation",
+    "video_sub_finder_cpu_cores",
+    "video_sub_finder_decoder",
+)
 
 
 def _locale(preferences: dict) -> str:
@@ -64,21 +78,39 @@ def _emit(stream: TextIO, message: dict) -> None:
     stream.flush()
 
 
-def _settings() -> dict:
-    preferences = load_preferences()
+def _option_values(preferences: dict) -> dict:
     options = extraction_options_from_preferences(preferences)
     values = {}
-    for field in fields(options):
-        value = getattr(options, field.name)
-        values[field.name] = value.value if isinstance(value, Enum) else value
+    for name in _DESKTOP_OPTIONS:
+        value = getattr(options, name)
+        values[name] = value.value if isinstance(value, Enum) else value
+    return values
+
+
+def _desktop_overrides(options: dict) -> dict:
+    if not isinstance(options, dict):
+        raise TypeError("Desktop extraction options must be an object.")
+    unsupported = options.keys() - _DESKTOP_OPTIONS
+    if unsupported:
+        names = ", ".join(sorted(unsupported))
+        raise ValueError(f"Unknown desktop extraction options: {names}.")
+    return options
+
+
+def _settings() -> dict:
+    preferences = load_preferences()
     return {
         "locale": _locale(preferences),
-        "options": values,
+        "options": _option_values(preferences),
         "output_directory": _output_directory(preferences),
         "languages": SUBTITLE_LANGUAGES,
         "modes": EXTRACTION_MODES,
         "decoders": [decoder.value for decoder in VideoSubFinderDecoder],
-        "ranges": EXTRACTION_RANGES,
+        "ranges": {
+            name: EXTRACTION_RANGES[name]
+            for name in _DESKTOP_OPTIONS
+            if name in EXTRACTION_RANGES
+        },
     }
 
 
@@ -179,7 +211,10 @@ def _extract(request: dict, stream: TextIO) -> dict:
     from backend.tools.subtitle_extractor_remote_call import SubtitleExtractorRemoteCall
 
     preferences = load_preferences()
-    options = extraction_options_with_overrides(preferences, request["options"])
+    overrides = _desktop_overrides(request["options"])
+    options = extraction_options_with_overrides(
+        {}, _option_values(preferences) | overrides
+    )
     path = request["path"]
     region = _subtitle_area(path, request.get("region"))
     directory = request.get("output_directory", _output_directory(preferences))
@@ -257,7 +292,7 @@ def main() -> int:
             value = _settings()
         elif action == "save_defaults":
             code = "settingsFailed"
-            save_extraction_defaults(request["options"])
+            save_extraction_defaults(_desktop_overrides(request["options"]))
             value = _settings()
         elif action == "set_output_directory":
             code = "settingsFailed"

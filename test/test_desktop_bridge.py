@@ -168,6 +168,63 @@ class DesktopBridgeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIsNone(reply["value"]["output_directory"])
 
+    def test_persisted_options_outside_desktop_do_not_reach_an_extraction(self):
+        from backend.desktop_bridge import _extract
+        from backend.extraction_options import ExtractionOptions
+        from backend.tools.subtitle_extractor_remote_call import (
+            SubtitleExtractorRemoteCall,
+        )
+
+        legacy = {
+            "TolerantPixelX": 4,
+            "TolerantPixelY": 5,
+            "SubtitleAreaDeviationPixel": 6,
+            "WaterarkAreaNum": 2,
+            "DebugOcrLoss": True,
+            "DebugNoDeleteCache": True,
+        }
+        preferences = {"Main": {**legacy, "ExtractFrequency": 7, "DropScore": 82}}
+        config = self.directory / "config" / "config.json"
+        save_preferences(preferences, config)
+        result, reply = self.request(action="settings")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        settings = reply["value"]
+        self.assertEqual(settings["options"]["extract_frequency"], 7)
+        self.assertEqual(settings["options"]["drop_score"], 82)
+        self.assertNotIn("debug_no_delete_cache", settings["options"])
+        self.assertNotIn("tolerant_pixel_x", settings["ranges"])
+
+        with (
+            patch("backend.desktop_bridge.load_preferences", return_value=preferences),
+            patch("backend.desktop_bridge._cancellation_signal"),
+            patch.object(SubtitleExtractorRemoteCall, "start") as start,
+            patch.object(SubtitleExtractorRemoteCall, "exit_code", 1),
+            self.assertRaisesRegex(RuntimeError, "without publishing an SRT"),
+        ):
+            _extract(
+                {"path": "episode.mp4", "options": {"drop_score": 65}},
+                io.StringIO(),
+            )
+        defaults = ExtractionOptions(extract_frequency=7, drop_score=65)
+        self.assertEqual(start.call_args.kwargs["options"], defaults)
+        self.assertEqual(load_preferences(config), preferences)
+
+    def test_desktop_rejects_an_override_for_an_unexposed_option(self):
+        for action, error in (
+            ("save_defaults", "settingsFailed"),
+            ("extract", "extractionFailed"),
+        ):
+            with self.subTest(action=action):
+                result, reply = self.request(
+                    action=action,
+                    path="missing.mp4",
+                    options={"debug_no_delete_cache": True},
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(reply["code"], error)
+                self.assertIn("debug_no_delete_cache", reply["detail"])
+        self.assertFalse((self.directory / "config" / "config.json").exists())
+
     def test_exports_text_edits_with_original_timing_and_preserves_existing_files(self):
         from backend.desktop_subtitles import read_review
 

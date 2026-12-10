@@ -64,7 +64,7 @@
     "help.samplingArea": "未繪製範圍時，選擇要取樣的畫面範圍。選擇字幕出現的範圍可提高處理速度。預設取樣範圍為整個畫面。",
     "help.extract_frequency": "以固定間隔取樣時，每秒讀取的目標影格數。預設值為 3。",
     "help.drop_score": "選取範圍後，信賴度小於或等於此值的文字將被捨棄。預設值為 75%。",
-    "help.threshold_text_similarity": "合併同一則字幕的不確定辨識結果時所需的最低相似度。數值越高，符合條件就越嚴格。預設值為 80%。",
+    "help.threshold_text_similarity": "在啟用硬體加速的 Accurate 模式下，設定單一影格的低信心辨識結果與前後相同字幕的最低相似度。預設值為 80%。",
     "help.subtitle_area_deviation_rate": "限制文字框可超出選取範圍的面積。設為 3% 時，允許超出選取範圍面積的 3%。預設值為 0%。",
     "help.video_sub_finder_cpu_cores": "提取字幕時使用的CPU核心數，預設為0（自動），選擇所有核心不一定更快",
     "help.wordSegmentation": "嘗試還原辨識文字中單字之間的空格。",

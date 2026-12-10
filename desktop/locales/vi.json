@@ -64,7 +64,7 @@
     "help.samplingArea": "Chọn phần khung hình cần lấy mẫu khi chưa vẽ vùng chọn. Chọn vùng có phụ đề có thể tăng tốc xử lý. Vùng lấy mẫu mặc định là toàn bộ khung hình.",
     "help.extract_frequency": "Số khung hình mục tiêu mỗi giây khi lấy mẫu ở các khoảng cố định. Giá trị mặc định là 3.",
     "help.drop_score": "Khi đã chọn vùng, văn bản có độ tin cậy bằng hoặc thấp hơn giá trị này sẽ bị loại. Giá trị mặc định là 75%.",
-    "help.threshold_text_similarity": "Độ tương đồng tối thiểu để gộp các kết quả nhận dạng chưa chắc chắn của cùng một phụ đề. Giá trị cao hơn đòi hỏi kết quả khớp chặt chẽ hơn. Giá trị mặc định là 80%.",
+    "help.threshold_text_similarity": "Trong chế độ Accurate có tăng tốc phần cứng, quy định mức độ tương đồng cần thiết giữa kết quả nhận dạng có độ tin cậy thấp ở một khung hình và cùng một phụ đề ở trước và sau khung hình đó. Giá trị mặc định là 80%.",
     "help.subtitle_area_deviation_rate": "Giới hạn phần hộp văn bản nằm ngoài vùng chọn. Mức 3% cho phép phần vượt ra ngoài bằng 3% diện tích vùng chọn. Giá trị mặc định là 0%.",
     "help.video_sub_finder_cpu_cores": "Số lõi CPU dùng để tách phụ đề. Mặc định là 0 (tự động). Dùng tất cả lõi không phải lúc nào cũng nhanh hơn.",
     "help.wordSegmentation": "Cố gắng khôi phục khoảng trắng giữa các từ trong văn bản đã nhận dạng.",

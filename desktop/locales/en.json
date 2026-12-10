@@ -64,7 +64,7 @@
     "help.samplingArea": "Choose which part of the frame to sample when no region is drawn. Selecting the area where subtitles appear can speed up processing. The default sampling area is the whole frame.",
     "help.extract_frequency": "Target frames per second when sampling at fixed intervals. The default is 3.",
     "help.drop_score": "With a region selected, text at or below this confidence is discarded. The default is 75%.",
-    "help.threshold_text_similarity": "Minimum similarity required to join uncertain readings of the same subtitle. Higher values require a closer match. The default is 80%.",
+    "help.threshold_text_similarity": "In hardware-accelerated Accurate mode, sets how closely a single low-confidence reading must match the same subtitle on either side. The default is 80%.",
     "help.subtitle_area_deviation_rate": "Limits how much of a text box may lie outside the selection. A setting of 3% allows overflow equal to 3% of the selected area. The default is 0%.",
     "help.video_sub_finder_cpu_cores": "Number of CPU cores used for subtitle extraction. Default is 0 (auto). Using all cores may not be faster.",
     "help.wordSegmentation": "Tries to restore spaces between words in the recognized text.",

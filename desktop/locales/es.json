@@ -64,7 +64,7 @@
     "help.samplingArea": "Elige qué parte del fotograma se muestrea si no has dibujado una región. Elegir el área donde aparecen los subtítulos puede acelerar el procesamiento. El área de muestreo predeterminada es el fotograma completo.",
     "help.extract_frequency": "Fotogramas por segundo que se intentan leer en el muestreo a intervalos fijos. El valor predeterminado es 3.",
     "help.drop_score": "Con una región seleccionada, se descarta el texto con una confianza igual o inferior a este valor. El valor predeterminado es 75 %.",
-    "help.threshold_text_similarity": "Similitud mínima para unir lecturas dudosas de un mismo subtítulo. Un valor más alto exige una coincidencia más estricta. El valor predeterminado es 80 %.",
+    "help.threshold_text_similarity": "En modo Accurate con aceleración por hardware, define cuánto debe parecerse una lectura aislada de baja confianza al mismo subtítulo que aparece antes y después. El valor predeterminado es 80 %.",
     "help.subtitle_area_deviation_rate": "Limita cuánto puede sobresalir un cuadro de texto de la selección. Un valor del 3 % permite que sobresalga un área equivalente al 3 % de la región seleccionada. El valor predeterminado es 0 %.",
     "help.video_sub_finder_cpu_cores": "Núcleos de CPU usados para extraer subtítulos. Por defecto es 0 (automático). Usar todos los núcleos no siempre es más rápido.",
     "help.wordSegmentation": "Intenta recuperar los espacios entre palabras en el texto reconocido.",

@@ -64,7 +64,7 @@
     "help.samplingArea": "Bir bölge çizilmediyse karenin hangi kısmının örnekleneceğini seçin. Altyazıların göründüğü alanı seçmek işlemi hızlandırabilir. Varsayılan örnekleme alanı karenin tamamıdır.",
     "help.extract_frequency": "Sabit aralıklarla örnekleme yaparken saniye başına hedef kare sayısıdır. Varsayılan değer 3'tür.",
     "help.drop_score": "Bir alan seçiliyken güven değeri bu eşiğe eşit veya daha düşük olan metin atılır. Varsayılan değer %75'tir.",
-    "help.threshold_text_similarity": "Aynı altyazının belirsiz okumalarını birleştirmek için gereken en düşük benzerliktir. Daha yüksek bir değer, daha yakın bir eşleşme gerektirir. Varsayılan değer %80'dir.",
+    "help.threshold_text_similarity": "Donanım hızlandırmalı Accurate modunda, güven puanı düşük tek bir okumanın önceki ve sonraki aynı altyazıya ne kadar benzemesi gerektiğini belirler. Varsayılan değer %80'dir.",
     "help.subtitle_area_deviation_rate": "Metin kutusunun seçim dışında kalabilecek kısmını sınırlar. %3 değeri, seçili alanın %3'üne eşit bir taşmaya izin verir. Varsayılan değer %0'dır.",
     "help.video_sub_finder_cpu_cores": "Altyazı çıkarma için kullanılan CPU çekirdeği sayısı. Varsayılan 0'dır (otomatik). Tüm çekirdekleri kullanmak daha hızlı olmayabilir.",
     "help.wordSegmentation": "Tanınan metinde kelimeler arasındaki boşlukları düzeltmeye çalışır.",

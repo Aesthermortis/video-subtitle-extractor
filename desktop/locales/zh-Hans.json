@@ -64,7 +64,7 @@
     "help.samplingArea": "未绘制区域时，选择需要采样的画面范围。选择字幕出现的区域可提高处理速度。默认采样范围是整个画面。",
     "help.extract_frequency": "按固定间隔采样时每秒读取的目标帧数。默认值为 3。",
     "help.drop_score": "选定区域后，置信度小于或等于该值的文本将被舍弃。默认值为 75%。",
-    "help.threshold_text_similarity": "合并同一字幕的不确定识别结果时所需的最低相似度。数值越高，匹配要求越严格。默认值为 80%。",
+    "help.threshold_text_similarity": "在启用硬件加速的 Accurate 模式下，设定单帧低置信度识别结果与前后相同字幕的最低相似度。默认值为 80%。",
     "help.subtitle_area_deviation_rate": "限制文本框可超出选定区域的面积。设为 3% 时，允许超出选定区域面积的 3%。默认值为 0%。",
     "help.video_sub_finder_cpu_cores": "字幕提取时使用的 CPU 核心数，默认为 0（自动）。使用所有核心不一定更快。",
     "help.wordSegmentation": "尝试恢复识别文本中单词之间的空格。",
