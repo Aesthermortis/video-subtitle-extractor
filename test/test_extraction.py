@@ -52,33 +52,33 @@ def write_av1_fixture(path):
 
     blank, first, second = frames
     video_bytes = blank * 5 + first * 28 + blank * 6 + second * 29 + blank * 4
-    subprocess.run(
-        [
-            imageio_ffmpeg.get_ffmpeg_exe(),
-            "-v",
-            "error",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "-s",
-            "960x540",
-            "-r",
-            "16",
-            "-i",
-            "pipe:0",
-            "-c:v",
-            "libaom-av1",
-            "-cpu-used",
-            "8",
-            "-pix_fmt",
-            "yuv420p",
-            str(path),
-        ],
-        input=video_bytes,
-        check=True,
-        timeout=30,
-    )
+    subprocess.run(av1_command(path), input=video_bytes, check=True, timeout=30)
+
+
+def av1_command(path, *, timing_filters=()):
+    return [
+        imageio_ffmpeg.get_ffmpeg_exe(),
+        "-v",
+        "error",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-s",
+        "960x540",
+        "-r",
+        "16",
+        "-i",
+        "pipe:0",
+        *timing_filters,
+        "-c:v",
+        "libaom-av1",
+        "-cpu-used",
+        "8",
+        "-pix_fmt",
+        "yuv420p",
+        str(path),
+    ]
 
 
 class ExtractionTests(unittest.TestCase):
